@@ -1,8 +1,9 @@
-const CACHE = 'harmonica-v4';
+const CACHE = 'harmonica-v5';
 const NOTES = ['A3', 'B3', 'Db4', 'E4', 'Ab4', 'A4', 'B4', 'Db5', 'D5', 'E5', 'Gb5', 'Ab5', 'A5', 'B5', 'Db6', 'D6', 'E6', 'Gb6', 'A6'];
 const FILES = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
+  ...Array.from({ length: 7 }, (_, index) => `./samples/acoustic/${index + 1}.flac`),
   ...NOTES.map(note => `./samples/${note}.mp3`)
 ];
 
