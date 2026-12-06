@@ -1,4 +1,4 @@
-const CACHE = 'harmonica-v3';
+const CACHE = 'harmonica-v4';
 const NOTES = ['A3', 'B3', 'Db4', 'E4', 'Ab4', 'A4', 'B4', 'Db5', 'D5', 'E5', 'Gb5', 'Ab5', 'A5', 'B5', 'Db6', 'D6', 'E6', 'Gb6', 'A6'];
 const FILES = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',

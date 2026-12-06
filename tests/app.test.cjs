@@ -11,6 +11,10 @@ function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'ru
   const sources = [];
   const gains = [];
   const contexts = [];
+  const pans = [];
+  const timers = [];
+  const convolvers = [];
+  const decoded = [];
   const instrumentClasses = new Set();
   const errors = [];
   const holes = Array.from({ length: 10 }, (_, index) => {
@@ -33,7 +37,7 @@ function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'ru
   };
   const param = () => ({
     value: 0, setTargetAtTime(value) { this.target = value; }, cancelScheduledValues() {},
-    setValueAtTime() {}, linearRampToValueAtTime(value) { this.ramp = value; }
+    setValueAtTime() {}, linearRampToValueAtTime(value, time) { this.ramp = value; this.rampTime = time; }
   });
   class AudioContext {
     constructor() {
@@ -44,7 +48,13 @@ function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'ru
     resume() { this.resumes++; this.state = 'running'; return Promise.resolve(); }
     createDynamicsCompressor() { return { threshold: {}, knee: {}, ratio: {}, connect() {} }; }
     createGain() { const gain = { gain: param(), connect() {} }; gains.push(gain); return gain; }
-    createBuffer() { return { silent: true }; }
+    createBuffer(channels, length) {
+      if (channels === 1 && length === 1) return { silent: true };
+      const data = Array.from({ length: channels }, () => new Float32Array(length));
+      return { numberOfChannels: channels, getChannelData: index => data[index] };
+    }
+    createConvolver() { const node = { connect() {} }; convolvers.push(node); return node; }
+    createStereoPanner() { const node = { pan: {}, connect() {} }; pans.push(node); return node; }
     createBufferSource() {
       const source = {
         playbackRate: param(), connect() {},
@@ -54,6 +64,7 @@ function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'ru
       return source;
     }
     decodeAudioData(data) {
+      decoded.push(data.note);
       return Promise.resolve(sampleBuffer || {
         duration: 3, sampleRate: 100, length: 300, numberOfChannels: 1,
         note: data.note, getChannelData: () => new Float32Array(300).fill(0.02)
@@ -77,6 +88,7 @@ function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'ru
     },
     navigator: { audioSession },
     performance,
+    setTimeout: callback => { timers.push(callback); },
     fetch: url => {
       requests.push(url);
       const response = fetchSample ? fetchSample(url) : Promise.resolve({ ok: true });
@@ -89,7 +101,7 @@ function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'ru
   };
   vm.runInNewContext(fs.readFileSync('app.js', 'utf8'), context);
   const send = (type, x, y, id = 1) => listeners[type]({ type, pointerId: id, clientX: x, clientY: y, preventDefault() {} });
-  return { send, holes, requests, sources, gains, document, documentListeners, windowListeners, listeners, contexts, status, instrumentClasses, errors };
+  return { send, holes, requests, sources, gains, pans, timers, convolvers, decoded, document, documentListeners, windowListeners, listeners, contexts, status, instrumentClasses, errors };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -105,7 +117,7 @@ test('touch unlocks the legacy audio context synchronously and selects playback 
   app.send('pointermove', 60, 40);
   await settle();
   assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
-  assert.ok(app.gains[1].gain.ramp > 1, 'quiet soundfont samples are amplified');
+  assert.ok(app.gains[2].gain.ramp > 1, 'quiet soundfont samples are amplified');
 });
 
 test('swipes select the correct notes and release their voices', async () => {
@@ -147,6 +159,49 @@ test('boundaries follow the visible holes and movement bends pitch', async () =>
   assert.equal(app.sources[0].buffer.note, './samples/Db4.mp3');
   app.send('pointermove', 77, 50);
   assert.ok(app.sources[0].playbackRate.target < 1);
+});
+
+test('touch primes both notes before a small swipe and uses a fast attack', async () => {
+  const app = setup();
+  app.send('pointerdown', 60, 60);
+  await settle();
+  assert.deepEqual(app.decoded, ['./samples/A3.mp3', './samples/B3.mp3']);
+  app.send('pointermove', 60, 57);
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
+  assert.equal(app.decoded.length, 2);
+  assert.equal(app.gains[2].gain.rampTime, 0.018);
+});
+
+test('remaining notes are prepared in the background without repeated decoding', async () => {
+  const app = setup();
+  app.send('pointerdown', 60, 60);
+  await settle();
+  while (app.timers.length) {
+    app.timers.shift()();
+    await settle();
+  }
+  assert.equal(app.decoded.length, 19);
+  assert.equal(new Set(app.decoded).size, 19);
+  app.send('pointermove', 330, 50);
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/A6.mp3');
+  assert.equal(app.decoded.length, 19);
+});
+
+test('notes are placed across a stereo room without losing the dry signal', async () => {
+  const app = setup();
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 50);
+  await settle();
+  app.send('pointermove', 330, 50);
+  await settle();
+  assert.ok(app.pans[0].pan.value < 0);
+  assert.ok(app.pans[1].pan.value > 0);
+  const room = app.convolvers[0].buffer;
+  assert.equal(room.numberOfChannels, 2);
+  assert.notDeepEqual(room.getChannelData(0), room.getChannelData(1));
+  assert.equal(app.gains[0].gain.value, 0.8);
 });
 
 test('sustained samples loop at a matching waveform rather than a click', async () => {

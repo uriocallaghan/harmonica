@@ -10,6 +10,7 @@ let audio;
 let output;
 let interruption = 0;
 let unlocked = false;
+let warming = false;
 
 function audioError(message, error) {
   console.error(message, error);
@@ -45,6 +46,26 @@ function prepareAudio() {
     output = audio.createGain();
     output.gain.value = 0.8;
     output.connect(compressor);
+    const convolver = audio.createConvolver();
+    convolver.normalize = false;
+    const room = audio.createBuffer(2, Math.floor(audio.sampleRate * 0.65), audio.sampleRate);
+    for (let channel = 0; channel < 2; channel++) {
+      const data = room.getChannelData(channel);
+      let noise = channel + 1;
+      for (let i = 0; i < data.length; i++) {
+        noise = (noise * 16807) % 2147483647;
+        const time = i / audio.sampleRate;
+        data[i] = (noise / 2147483647 * 2 - 1) * 0.006 * Math.exp(-time * 7);
+      }
+      data[Math.floor(audio.sampleRate * (channel ? 0.023 : 0.014))] += 0.38;
+      data[Math.floor(audio.sampleRate * (channel ? 0.037 : 0.031))] += 0.2;
+    }
+    convolver.buffer = room;
+    const roomLevel = audio.createGain();
+    roomLevel.gain.value = 0.35;
+    output.connect(convolver);
+    convolver.connect(roomLevel);
+    roomLevel.connect(compressor);
   }
   if (!unlocked) {
     const source = audio.createBufferSource();
@@ -134,6 +155,20 @@ function sample(note) {
   return buffers.get(note);
 }
 
+function warmSamples() {
+  if (warming) return;
+  warming = true;
+  const notes = [...new Set([...blow, ...draw])];
+  let index = 0;
+  const next = () => {
+    if (index >= notes.length) return;
+    const note = notes[index++];
+    sample(note).catch(error => console.error('Unable to prepare harmonica sample:', error))
+      .then(() => setTimeout(next, 20));
+  };
+  setTimeout(next, 50);
+}
+
 for (const note of new Set([...blow, ...draw])) {
   encodedSample(note).catch(() => {});
 }
@@ -197,9 +232,16 @@ function play(pointer) {
     source.loopEnd = loopEnd;
     source.playbackRate.value = pointer.rate;
     source.connect(gain);
-    gain.connect(output);
+    if (audio.createStereoPanner) {
+      const pan = audio.createStereoPanner();
+      pan.pan.value = (pointer.hole / 9 - 0.5) * 0.5;
+      gain.connect(pan);
+      pan.connect(output);
+    } else {
+      gain.connect(output);
+    }
     gain.gain.setValueAtTime(0, audio.currentTime);
-    gain.gain.linearRampToValueAtTime(level, audio.currentTime + 0.07);
+    gain.gain.linearRampToValueAtTime(level, audio.currentTime + 0.018);
     source.start();
     if (held) {
       pointer.voice = { source, gain };
@@ -223,8 +265,12 @@ instrument.addEventListener('pointerdown', event => {
   if (!prepareAudio()) return;
   instrument.setPointerCapture(event.pointerId);
   const point = coordinates(event);
+  const hole = holeAt(event);
+  sample(blow[hole]).catch(error => console.error('Unable to prepare blow sample:', error));
+  sample(draw[hole]).catch(error => console.error('Unable to prepare draw sample:', error));
+  warmSamples();
   pointers.set(event.pointerId, {
-    id: event.pointerId, hole: holeAt(event), lastY: point.y,
+    id: event.pointerId, hole, lastY: point.y,
     turnY: point.y, movement: 0, direction: null, note: null,
     request: 0, rate: 1, voice: null, loading: false, endedAt: null
   });
@@ -240,7 +286,7 @@ instrument.addEventListener('pointermove', event => {
   if (delta) {
     if (Math.sign(delta) !== Math.sign(pointer.movement)) pointer.movement = 0;
     pointer.movement += delta;
-    if (Math.abs(pointer.movement) >= 7) {
+    if (Math.abs(pointer.movement) >= (pointer.direction ? 6 : 3)) {
       const direction = pointer.movement < 0 ? 'blow' : 'draw';
       if (direction !== pointer.direction) {
         pointer.direction = direction;

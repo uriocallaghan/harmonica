@@ -4,6 +4,10 @@ A minimal, touch-playable diatonic harmonica in A. Swipe up to blow and down to
 draw; keep a finger on the instrument and move sideways to change holes. A
 longer vertical movement bends the pitch slightly. Lift your finger to stop.
 The instrument also rotates its playing surface on a portrait-oriented phone.
+Both notes of the touched hole are decoded as soon as the finger touches the
+instrument; the remaining notes are prepared in the background. A short stereo
+room and subtle hole-dependent panning add space without replacing the direct
+sound. Stereo is most noticeable with headphones or external speakers.
 
 The ten holes use standard Richter tuning:
 
