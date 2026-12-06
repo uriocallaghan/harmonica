@@ -3,12 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function setup({ portrait = false, fetchSample, sampleBuffer } = {}) {
+function setup({ portrait = false, fetchSample, sampleBuffer, initialState = 'running', legacyAudio = false, audioSession } = {}) {
   const listeners = {};
   const windowListeners = {};
   const documentListeners = {};
   const requests = [];
   const sources = [];
+  const gains = [];
+  const contexts = [];
+  const instrumentClasses = new Set();
+  const errors = [];
   const holes = Array.from({ length: 10 }, (_, index) => {
     const active = new Set();
     return {
@@ -20,6 +24,7 @@ function setup({ portrait = false, fetchSample, sampleBuffer } = {}) {
     };
   });
   const instrument = {
+    classList: { add: name => instrumentClasses.add(name), remove: name => instrumentClasses.delete(name) },
     addEventListener: (type, handler) => { listeners[type] = handler; },
     setPointerCapture() {},
     getBoundingClientRect: () => portrait
@@ -28,65 +33,95 @@ function setup({ portrait = false, fetchSample, sampleBuffer } = {}) {
   };
   const param = () => ({
     value: 0, setTargetAtTime(value) { this.target = value; }, cancelScheduledValues() {},
-    setValueAtTime() {}, linearRampToValueAtTime() {}
+    setValueAtTime() {}, linearRampToValueAtTime(value) { this.ramp = value; }
   });
   class AudioContext {
-    constructor() { this.currentTime = 0; this.state = 'running'; this.destination = {}; }
+    constructor() {
+      this.currentTime = 0; this.sampleRate = 100; this.state = initialState; this.destination = {};
+      this.resumes = 0;
+      contexts.push(this);
+    }
+    resume() { this.resumes++; this.state = 'running'; return Promise.resolve(); }
     createDynamicsCompressor() { return { threshold: {}, knee: {}, ratio: {}, connect() {} }; }
-    createGain() { return { gain: param(), connect() {} }; }
+    createGain() { const gain = { gain: param(), connect() {} }; gains.push(gain); return gain; }
+    createBuffer() { return { silent: true }; }
     createBufferSource() {
-      const source = { playbackRate: param(), connect() {}, start() { this.started = true; }, stop() { this.stopped = true; } };
-      sources.push(source);
+      const source = {
+        playbackRate: param(), connect() {},
+        start() { this.started = true; if (!this.buffer.silent) sources.push(this); },
+        stop() { this.stopped = true; }
+      };
       return source;
     }
-    decodeAudioData() {
+    decodeAudioData(data) {
       return Promise.resolve(sampleBuffer || {
         duration: 3, sampleRate: 100, length: 300, numberOfChannels: 1,
-        getChannelData: () => new Float32Array(300)
+        note: data.note, getChannelData: () => new Float32Array(300).fill(0.02)
       });
     }
   }
+  const status = { textContent: '' };
   const document = {
     hidden: false,
-    querySelector: () => instrument,
+    querySelector: selector => selector === '#audio-status' ? status : instrument,
     querySelectorAll: () => holes,
     addEventListener: (type, handler) => { documentListeners[type] = handler; }
   };
   const context = {
     document,
     window: {
+      AudioContext: legacyAudio ? undefined : AudioContext,
+      webkitAudioContext: legacyAudio ? AudioContext : undefined,
       matchMedia: () => ({ matches: portrait }),
       addEventListener: (type, handler) => { windowListeners[type] = handler; }
     },
-    navigator: {},
-    AudioContext,
+    navigator: { audioSession },
+    performance,
     fetch: url => {
       requests.push(url);
-      return fetchSample ? fetchSample(url) : Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) });
+      const response = fetchSample ? fetchSample(url) : Promise.resolve({ ok: true });
+      return response.then(result => ({
+        ...result,
+        arrayBuffer: async () => ({ slice: () => ({ note: url }) })
+      }));
     },
-    console
+    console: { error: (...args) => errors.push(args), warn: (...args) => errors.push(args) }
   };
   vm.runInNewContext(fs.readFileSync('app.js', 'utf8'), context);
-  const send = (type, x, y, id = 1) => listeners[type]({ pointerId: id, clientX: x, clientY: y, preventDefault() {} });
-  return { send, holes, requests, sources, document, documentListeners, windowListeners };
+  const send = (type, x, y, id = 1) => listeners[type]({ type, pointerId: id, clientX: x, clientY: y, preventDefault() {} });
+  return { send, holes, requests, sources, gains, document, documentListeners, windowListeners, listeners, contexts, status, instrumentClasses, errors };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('touch unlocks the legacy audio context synchronously and selects playback mode', async () => {
+  const audioSession = { type: 'auto' };
+  const app = setup({ initialState: 'suspended', legacyAudio: true, audioSession });
+  app.listeners.touchstart();
+  assert.equal(audioSession.type, 'playback');
+  assert.equal(app.contexts.length, 1);
+  assert.equal(app.contexts[0].resumes, 1);
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 40);
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
+  assert.ok(app.gains[1].gain.ramp > 1, 'quiet soundfont samples are amplified');
+});
 
 test('swipes select the correct notes and release their voices', async () => {
   const app = setup();
   app.send('pointerdown', 60, 60);
   app.send('pointermove', 60, 40);
   await settle();
-  assert.equal(app.requests[0], './samples/A3.mp3');
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
   assert.ok(app.holes[0].active.has('active'));
   app.send('pointermove', 330, 40);
   await settle();
-  assert.equal(app.requests[1], './samples/A6.mp3');
+  assert.equal(app.sources[1].buffer.note, './samples/A6.mp3');
   assert.ok(app.sources[0].stopped);
   app.send('pointermove', 330, 60);
   await settle();
-  assert.equal(app.requests[2], './samples/Gb6.mp3');
+  assert.equal(app.sources[2].buffer.note, './samples/Gb6.mp3');
   app.send('pointerup', 330, 60);
   assert.ok(app.sources[2].stopped);
   assert.ok(app.holes.every(hole => !hole.active.has('active')));
@@ -97,10 +132,10 @@ test('portrait gestures follow the rotated instrument and visible holes', async 
   app.send('pointerdown', 50, 60);
   app.send('pointermove', 70, 60);
   await settle();
-  assert.equal(app.requests[0], './samples/A3.mp3');
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
   app.send('pointermove', 70, 330);
   await settle();
-  assert.equal(app.requests[1], './samples/A6.mp3');
+  assert.equal(app.sources[1].buffer.note, './samples/A6.mp3');
   assert.ok(app.holes[9].active.has('active'));
 });
 
@@ -109,7 +144,7 @@ test('boundaries follow the visible holes and movement bends pitch', async () =>
   app.send('pointerdown', 77, 80);
   app.send('pointermove', 77, 70);
   await settle();
-  assert.equal(app.requests[0], './samples/Db4.mp3');
+  assert.equal(app.sources[0].buffer.note, './samples/Db4.mp3');
   app.send('pointermove', 77, 50);
   assert.ok(app.sources[0].playbackRate.target < 1);
 });
@@ -139,7 +174,7 @@ test('all ten holes use Richter tuning in both directions', async () => {
       app.send('pointerdown', x, 50);
       app.send('pointermove', x, 50 + direction * 10);
       await settle();
-      assert.equal(app.requests[0], `./samples/${note}.mp3`, `${hole + 1}: ${note}`);
+      assert.equal(app.sources[0].buffer.note, `./samples/${note}.mp3`, `${hole + 1}: ${note}`);
       assert.ok(app.holes[hole].active.has('active'));
       app.send('pointerup', x, 50);
     }
@@ -149,9 +184,9 @@ test('all ten holes use Richter tuning in both directions', async () => {
 test('hiding the page stops all voices and invalidates pending samples', async () => {
   let resolveSample;
   const app = setup({
-    fetchSample: url => url.includes('A3')
-      ? Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) })
-      : new Promise(resolve => { resolveSample = resolve; })
+    fetchSample: url => url.includes('Db4')
+      ? new Promise(resolve => { resolveSample = resolve; })
+      : Promise.resolve({ ok: true })
   });
   app.send('pointerdown', 60, 60, 1);
   app.send('pointermove', 60, 40, 1);
@@ -162,7 +197,70 @@ test('hiding the page stops all voices and invalidates pending samples', async (
   app.documentListeners.visibilitychange();
   assert.ok(app.sources[0].stopped);
   assert.ok(app.holes.every(hole => !hole.active.has('active')));
-  resolveSample({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) });
+  resolveSample({ ok: true });
   await settle();
   assert.equal(app.sources.length, 1);
+});
+
+test('a quick swipe still plays when its sample arrives after release', async () => {
+  let resolveSample;
+  const app = setup({
+    fetchSample: url => url.includes('A3') ? new Promise(resolve => { resolveSample = resolve; }) : Promise.resolve({ ok: true })
+  });
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 40);
+  app.send('pointerup', 60, 40);
+  resolveSample({ ok: true });
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
+  assert.ok(app.sources[0].stopped);
+});
+
+test('hiding the page cancels a quick swipe waiting for a sample', async () => {
+  let resolveSample;
+  const app = setup({
+    fetchSample: url => url.includes('A3') ? new Promise(resolve => { resolveSample = resolve; }) : Promise.resolve({ ok: true })
+  });
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 40);
+  app.send('pointerup', 60, 40);
+  app.document.hidden = true;
+  app.documentListeners.visibilitychange();
+  resolveSample({ ok: true });
+  await settle();
+  assert.equal(app.sources.length, 0);
+});
+
+test('cancelled gestures never play delayed samples', async () => {
+  let resolveSample;
+  const app = setup({
+    fetchSample: url => url.includes('A3') ? new Promise(resolve => { resolveSample = resolve; }) : Promise.resolve({ ok: true })
+  });
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 40);
+  app.send('pointercancel', 60, 40);
+  resolveSample({ ok: true });
+  await settle();
+  assert.equal(app.sources.length, 0);
+});
+
+test('sample failures are visible and the next gesture can retry', async () => {
+  let attempts = 0;
+  const app = setup({
+    fetchSample: url => Promise.resolve(url.includes('A3') && ++attempts < 3
+      ? { ok: false, status: 503 } : { ok: true })
+  });
+  await settle();
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 40);
+  await settle();
+  assert.ok(app.instrumentClasses.has('audio-error'));
+  assert.match(app.status.textContent, /volumen/);
+  assert.ok(app.errors.length);
+  app.send('pointerup', 60, 40);
+  app.send('pointerdown', 60, 60);
+  app.send('pointermove', 60, 40);
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
+  assert.equal(app.instrumentClasses.has('audio-error'), false);
 });

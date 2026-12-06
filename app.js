@@ -2,26 +2,71 @@ const blow = ['A3', 'Db4', 'E4', 'A4', 'Db5', 'E5', 'A5', 'Db6', 'E6', 'A6'];
 const draw = ['B3', 'E4', 'Ab4', 'B4', 'D5', 'Gb5', 'Ab5', 'B5', 'D6', 'Gb6'];
 const instrument = document.querySelector('#instrument');
 const holes = [...document.querySelectorAll('.hole')];
+const status = document.querySelector('#audio-status');
 const pointers = new Map();
 const buffers = new Map();
+const encodedSamples = new Map();
 let audio;
 let output;
+let interruption = 0;
+let unlocked = false;
+
+function audioError(message, error) {
+  console.error(message, error);
+  instrument.classList.add('audio-error');
+  status.textContent = 'No se ha podido reproducir el sonido. Comprueba el volumen y vuelve a tocar.';
+}
 
 function prepareAudio() {
+  if (navigator.audioSession) {
+    try {
+      navigator.audioSession.type = 'playback';
+    } catch (error) {
+      console.warn('Unable to set playback audio session:', error);
+    }
+  }
   if (!audio) {
-    audio = new AudioContext();
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) {
+      audioError('Web Audio is not available');
+      return false;
+    }
+    try {
+      audio = new AudioContext();
+    } catch (error) {
+      audioError('Unable to create audio context:', error);
+      return false;
+    }
     const compressor = audio.createDynamicsCompressor();
-    compressor.threshold.value = -16;
-    compressor.knee.value = 20;
-    compressor.ratio.value = 3;
+    compressor.threshold.value = -12;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 4;
     compressor.connect(audio.destination);
     output = audio.createGain();
-    output.gain.value = 0.65;
+    output.gain.value = 0.8;
     output.connect(compressor);
   }
-  if (audio.state !== 'running') {
-    audio.resume().catch(error => console.error('Unable to start audio:', error));
+  if (!unlocked) {
+    const source = audio.createBufferSource();
+    source.buffer = audio.createBuffer(1, 1, audio.sampleRate);
+    source.connect(audio.destination);
+    source.start(0);
+    unlocked = true;
   }
+  if (audio.state !== 'running') {
+    audio.resume().then(() => {
+      if (audio.state === 'running') {
+        instrument.classList.remove('audio-error');
+        status.textContent = '';
+      } else {
+        audioError('Audio context did not start:', audio.state);
+      }
+    }).catch(error => audioError('Unable to start audio:', error));
+  } else {
+    instrument.classList.remove('audio-error');
+    status.textContent = '';
+  }
+  return true;
 }
 
 function findLoop(buffer) {
@@ -45,26 +90,52 @@ function findLoop(buffer) {
       bestEnd = end;
     }
   }
-  return { buffer, loopStart: start / rate, loopEnd: bestEnd / rate };
+  let energy = 0;
+  let count = 0;
+  for (const channel of channels) {
+    for (let i = start; i < Math.min(buffer.length, start + rate); i++) {
+      energy += channel[i] * channel[i];
+      count++;
+    }
+  }
+  const rms = Math.sqrt(energy / count);
+  if (!Number.isFinite(rms) || rms < 0.00001) throw new Error('Empty harmonica sample');
+  return { buffer, loopStart: start / rate, loopEnd: bestEnd / rate, level: Math.min(12, 0.14 / rms) };
 }
 
-function sample(note) {
-  if (!buffers.has(note)) {
+function encodedSample(note) {
+  if (!encodedSamples.has(note)) {
     const promise = fetch(`./samples/${note}.mp3`)
       .then(response => {
         if (!response.ok) throw new Error(`Sample ${note}: ${response.status}`);
         return response.arrayBuffer();
       })
-      .then(data => audio.decodeAudioData(data))
+      .catch(error => {
+        encodedSamples.delete(note);
+        console.error('Unable to load harmonica sample:', error);
+        throw error;
+      });
+    encodedSamples.set(note, promise);
+  }
+  return encodedSamples.get(note);
+}
+
+function sample(note) {
+  if (!buffers.has(note)) {
+    const promise = encodedSample(note)
+      .then(data => audio.decodeAudioData(data.slice(0)))
       .then(findLoop)
       .catch(error => {
         buffers.delete(note);
-        console.error('Unable to load harmonica sample:', error);
         throw error;
       });
     buffers.set(note, promise);
   }
   return buffers.get(note);
+}
+
+for (const note of new Set([...blow, ...draw])) {
+  encodedSample(note).catch(() => {});
 }
 
 function coordinates(event) {
@@ -112,8 +183,11 @@ function play(pointer) {
   pointer.loading = true;
   const request = ++pointer.request;
   releaseVoice(pointer);
-  sample(note).then(({ buffer, loopStart, loopEnd }) => {
-    if (!pointers.has(pointer.id) || pointer.request !== request || !pointer.direction) return;
+  const generation = interruption;
+  sample(note).then(({ buffer, loopStart, loopEnd, level }) => {
+    const held = pointers.get(pointer.id) === pointer;
+    const quickRelease = pointer.endedAt !== null && performance.now() - pointer.endedAt < 1500;
+    if ((!held && !quickRelease) || pointer.request !== request || generation !== interruption || document.hidden) return;
     pointer.loading = false;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
@@ -125,26 +199,34 @@ function play(pointer) {
     source.connect(gain);
     gain.connect(output);
     gain.gain.setValueAtTime(0, audio.currentTime);
-    gain.gain.linearRampToValueAtTime(0.8, audio.currentTime + 0.07);
+    gain.gain.linearRampToValueAtTime(level, audio.currentTime + 0.07);
     source.start();
-    pointer.voice = { source, gain };
-  }).catch(() => {
+    if (held) {
+      pointer.voice = { source, gain };
+    } else {
+      gain.gain.setTargetAtTime(0, audio.currentTime + 0.12, 0.035);
+      source.stop(audio.currentTime + 0.32);
+    }
+  }).catch(error => {
     if (pointer.request === request) {
       pointer.loading = false;
       pointer.note = null;
+      audioError('Unable to play harmonica sample:', error);
     }
   });
 }
 
+instrument.addEventListener('touchstart', prepareAudio, { passive: true });
+
 instrument.addEventListener('pointerdown', event => {
   event.preventDefault();
-  prepareAudio();
+  if (!prepareAudio()) return;
   instrument.setPointerCapture(event.pointerId);
   const point = coordinates(event);
   pointers.set(event.pointerId, {
     id: event.pointerId, hole: holeAt(event), lastY: point.y,
     turnY: point.y, movement: 0, direction: null, note: null,
-    request: 0, rate: 1, voice: null, loading: false
+    request: 0, rate: 1, voice: null, loading: false, endedAt: null
   });
 });
 
@@ -175,7 +257,11 @@ instrument.addEventListener('pointermove', event => {
 function endPointer(event) {
   const pointer = pointers.get(event.pointerId);
   if (!pointer) return;
-  pointer.request++;
+  if (event.type === 'pointerup' && pointer.loading && pointer.direction) {
+    pointer.endedAt = performance.now();
+  } else {
+    pointer.request++;
+  }
   releaseVoice(pointer);
   pointers.delete(event.pointerId);
   updateLights();
@@ -185,6 +271,7 @@ instrument.addEventListener('pointerup', endPointer);
 instrument.addEventListener('pointercancel', endPointer);
 instrument.addEventListener('lostpointercapture', endPointer);
 function endAllPointers() {
+  interruption++;
   for (const pointer of pointers.values()) {
     pointer.request++;
     releaseVoice(pointer);
@@ -194,6 +281,7 @@ function endAllPointers() {
 }
 
 window.addEventListener('blur', endAllPointers);
+window.addEventListener('orientationchange', endAllPointers);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) endAllPointers();
 });

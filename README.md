@@ -15,7 +15,12 @@ The ten holes use standard Richter tuning:
 Serve this directory over HTTPS (or localhost). On iPhone, open it in Safari
 and use Share → Add to Home Screen. After the first visit and once the app has
 finished loading, it can also be played offline. iOS requires a touch before
-audio can start; check the device's silent mode and volume if necessary.
+audio can start. Touch a hole and swipe without lifting your finger; a tap alone
+does not play a note. Raise the iPhone's media volume while playing. On Safari
+versions that support the Audio Session API, the app requests playback mode so
+the silent switch does not mute it. On older versions, turn silent mode off.
+If the hole indicators turn red, audio or a sample could not be loaded: check
+the connection, reload the app and try again.
 The app checks for updated interface files when online. If sample files change,
 increment the cache version in `sw.js` so installed copies receive them.
 
