@@ -202,18 +202,27 @@ function releaseVoice(pointer) {
   pointer.voice = null;
 }
 
+function directionAt(event) {
+  const point = coordinates(event);
+  return point.y < point.height / 2 ? 'blow' : 'draw';
+}
+
 function updateLights() {
-  const active = new Set([...pointers.values()].filter(pointer => pointer.direction).map(pointer => pointer.hole));
-  holes.forEach((hole, index) => hole.classList.toggle('active', active.has(index)));
+  const blowing = new Set();
+  const drawing = new Set();
+  for (const pointer of pointers.values()) {
+    (pointer.direction === 'blow' ? blowing : drawing).add(pointer.hole);
+  }
+  holes.forEach((hole, index) => {
+    hole.classList.toggle('blow', blowing.has(index));
+    hole.classList.toggle('draw', drawing.has(index));
+    hole.classList.toggle('active', blowing.has(index) || drawing.has(index));
+  });
 }
 
 function play(pointer) {
   const note = (pointer.direction === 'blow' ? blow : draw)[pointer.hole];
-  if (pointer.note === note && pointer.voice) {
-    pointer.voice.source.playbackRate.setTargetAtTime(pointer.rate, audio.currentTime, 0.04);
-    return;
-  }
-  if (pointer.note === note && pointer.loading) return;
+  if (pointer.note === note && (pointer.voice || pointer.loading)) return;
   pointer.note = note;
   pointer.loading = true;
   const request = ++pointer.request;
@@ -230,7 +239,6 @@ function play(pointer) {
     source.loop = true;
     source.loopStart = loopStart;
     source.loopEnd = loopEnd;
-    source.playbackRate.value = pointer.rate;
     source.connect(gain);
     if (audio.createStereoPanner) {
       const pan = audio.createStereoPanner();
@@ -264,46 +272,35 @@ instrument.addEventListener('pointerdown', event => {
   event.preventDefault();
   if (!prepareAudio()) return;
   instrument.setPointerCapture(event.pointerId);
-  const point = coordinates(event);
-  const hole = holeAt(event);
-  sample(blow[hole]).catch(error => console.error('Unable to prepare blow sample:', error));
-  sample(draw[hole]).catch(error => console.error('Unable to prepare draw sample:', error));
+  const pointer = {
+    id: event.pointerId, hole: holeAt(event), direction: directionAt(event),
+    note: null, request: 0, voice: null, loading: false, endedAt: null
+  };
+  pointers.set(event.pointerId, pointer);
+  play(pointer);
+  const other = (pointer.direction === 'blow' ? draw : blow)[pointer.hole];
+  sample(other).catch(error => console.error('Unable to prepare harmonica sample:', error));
   warmSamples();
-  pointers.set(event.pointerId, {
-    id: event.pointerId, hole, lastY: point.y,
-    turnY: point.y, movement: 0, direction: null, note: null,
-    request: 0, rate: 1, voice: null, loading: false, endedAt: null
-  });
+  updateLights();
 });
 
 instrument.addEventListener('pointermove', event => {
   const pointer = pointers.get(event.pointerId);
   if (!pointer) return;
   event.preventDefault();
-  const point = coordinates(event);
-  const delta = point.y - pointer.lastY;
-  pointer.lastY = point.y;
-  if (delta) {
-    if (Math.sign(delta) !== Math.sign(pointer.movement)) pointer.movement = 0;
-    pointer.movement += delta;
-    if (Math.abs(pointer.movement) >= (pointer.direction ? 6 : 3)) {
-      const direction = pointer.movement < 0 ? 'blow' : 'draw';
-      if (direction !== pointer.direction) {
-        pointer.direction = direction;
-        pointer.turnY = point.y;
-      }
-    }
-  }
-  pointer.hole = holeAt(event);
-  pointer.rate = Math.pow(2, -Math.min(1, Math.abs(point.y - pointer.turnY) / (point.height * 0.55)) / 12);
-  if (pointer.direction) play(pointer);
+  const hole = holeAt(event);
+  const direction = directionAt(event);
+  if (hole === pointer.hole && direction === pointer.direction) return;
+  pointer.hole = hole;
+  pointer.direction = direction;
+  play(pointer);
   updateLights();
 });
 
 function endPointer(event) {
   const pointer = pointers.get(event.pointerId);
   if (!pointer) return;
-  if (event.type === 'pointerup' && pointer.loading && pointer.direction) {
+  if (event.type === 'pointerup' && pointer.loading) {
     pointer.endedAt = performance.now();
   } else {
     pointer.request++;

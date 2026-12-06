@@ -1,8 +1,10 @@
 # Harmonica
 
-A minimal, touch-playable diatonic harmonica in A. Swipe up to blow and down to
-draw; keep a finger on the instrument and move sideways to change holes. A
-longer vertical movement bends the pitch slightly. Lift your finger to stop.
+A minimal, touch-playable diatonic harmonica in A, styled as a perforated
+speaker grille with numbered holes. Touch the upper half of a hole to blow and
+the lower half to draw: the note starts as soon as the finger lands. Slide
+sideways to change holes, or across the middle to switch between blow and
+draw. Several fingers can play at once. Lift your finger to stop.
 The instrument also rotates its playing surface on a portrait-oriented phone.
 Both notes of the touched hole are decoded as soon as the finger touches the
 instrument; the remaining notes are prepared in the background. A short stereo
@@ -19,11 +21,10 @@ The ten holes use standard Richter tuning:
 Serve this directory over HTTPS (or localhost). On iPhone, open it in Safari
 and use Share → Add to Home Screen. After the first visit and once the app has
 finished loading, it can also be played offline. iOS requires a touch before
-audio can start. Touch a hole and swipe without lifting your finger; a tap alone
-does not play a note. Raise the iPhone's media volume while playing. On Safari
+audio can start. Raise the iPhone's media volume while playing. On Safari
 versions that support the Audio Session API, the app requests playback mode so
 the silent switch does not mute it. On older versions, turn silent mode off.
-If the hole indicators turn red, audio or a sample could not be loaded: check
+If the hole numbers turn red, audio or a sample could not be loaded: check
 the connection, reload the app and try again.
 The app checks for updated interface files when online. If sample files change,
 increment the cache version in `sw.js` so installed copies receive them.
@@ -34,4 +35,4 @@ The sound is based on the FluidR3 GM harmonica soundfont by Frank Wen, converted
 to MP3 by Benjamin Gleitzman. The samples are distributed under
 [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
 [Source and license information](https://github.com/gleitz/midi-js-soundfonts).
-Pitch bending and envelopes are applied in the app.
+Envelopes are applied in the app.

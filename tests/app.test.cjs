@@ -113,20 +113,32 @@ test('touch unlocks the legacy audio context synchronously and selects playback 
   assert.equal(audioSession.type, 'playback');
   assert.equal(app.contexts.length, 1);
   assert.equal(app.contexts[0].resumes, 1);
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   await settle();
   assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
   assert.ok(app.gains[2].gain.ramp > 1, 'quiet soundfont samples are amplified');
 });
 
-test('swipes select the correct notes and release their voices', async () => {
+test('a touch plays at once: top half blows, bottom half draws', async () => {
   const app = setup();
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 30);
   await settle();
   assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
-  assert.ok(app.holes[0].active.has('active'));
+  assert.ok(app.holes[0].active.has('blow'));
+  assert.ok(!app.holes[0].active.has('draw'));
+  app.send('pointerup', 60, 30);
+  assert.ok(app.sources[0].stopped);
+  app.send('pointerdown', 60, 70);
+  await settle();
+  assert.equal(app.sources[1].buffer.note, './samples/B3.mp3');
+  assert.ok(app.holes[0].active.has('draw'));
+});
+
+test('sliding changes holes and crossing the middle switches blow and draw', async () => {
+  const app = setup();
+  app.send('pointerdown', 60, 40);
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
   app.send('pointermove', 330, 40);
   await settle();
   assert.equal(app.sources[1].buffer.note, './samples/A6.mp3');
@@ -139,43 +151,57 @@ test('swipes select the correct notes and release their voices', async () => {
   assert.ok(app.holes.every(hole => !hole.active.has('active')));
 });
 
-test('portrait gestures follow the rotated instrument and visible holes', async () => {
+test('small movements inside a half keep the note without retriggering or bending', async () => {
+  const app = setup();
+  app.send('pointerdown', 77, 10);
+  await settle();
+  assert.equal(app.sources[0].buffer.note, './samples/Db4.mp3');
+  app.send('pointermove', 79, 45);
+  await settle();
+  assert.equal(app.sources.length, 1);
+  assert.equal(app.sources[0].stopped, undefined);
+  assert.equal(app.sources[0].playbackRate.target, undefined, 'no pitch bend is applied');
+});
+
+test('two fingers play two holes at once', async () => {
+  const app = setup();
+  app.send('pointerdown', 60, 30, 1);
+  app.send('pointerdown', 90, 70, 2);
+  await settle();
+  assert.deepEqual(app.sources.map(source => source.buffer.note).sort(), ['./samples/A3.mp3', './samples/E4.mp3']);
+  assert.ok(app.holes[0].active.has('blow'));
+  assert.ok(app.holes[1].active.has('draw'));
+  app.send('pointerup', 60, 30, 1);
+  assert.ok(!app.holes[0].active.has('active'));
+  assert.ok(app.holes[1].active.has('active'));
+});
+
+test('portrait touches follow the rotated instrument and visible holes', async () => {
   const app = setup({ portrait: true });
-  app.send('pointerdown', 50, 60);
-  app.send('pointermove', 70, 60);
+  app.send('pointerdown', 70, 60);
   await settle();
   assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
   app.send('pointermove', 70, 330);
   await settle();
   assert.equal(app.sources[1].buffer.note, './samples/A6.mp3');
-  assert.ok(app.holes[9].active.has('active'));
-});
-
-test('boundaries follow the visible holes and movement bends pitch', async () => {
-  const app = setup();
-  app.send('pointerdown', 77, 80);
-  app.send('pointermove', 77, 70);
+  assert.ok(app.holes[9].active.has('blow'));
+  app.send('pointermove', 30, 330);
   await settle();
-  assert.equal(app.sources[0].buffer.note, './samples/Db4.mp3');
-  app.send('pointermove', 77, 50);
-  assert.ok(app.sources[0].playbackRate.target < 1);
+  assert.equal(app.sources[2].buffer.note, './samples/Gb6.mp3');
 });
 
-test('touch primes both notes before a small swipe and uses a fast attack', async () => {
+test('touch primes the other note of the hole and uses a fast attack', async () => {
   const app = setup();
-  app.send('pointerdown', 60, 60);
+  app.send('pointerdown', 60, 40);
   await settle();
   assert.deepEqual(app.decoded, ['./samples/A3.mp3', './samples/B3.mp3']);
-  app.send('pointermove', 60, 57);
-  await settle();
   assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
-  assert.equal(app.decoded.length, 2);
   assert.equal(app.gains[2].gain.rampTime, 0.018);
 });
 
 test('remaining notes are prepared in the background without repeated decoding', async () => {
   const app = setup();
-  app.send('pointerdown', 60, 60);
+  app.send('pointerdown', 60, 40);
   await settle();
   while (app.timers.length) {
     app.timers.shift()();
@@ -183,18 +209,17 @@ test('remaining notes are prepared in the background without repeated decoding',
   }
   assert.equal(app.decoded.length, 19);
   assert.equal(new Set(app.decoded).size, 19);
-  app.send('pointermove', 330, 50);
+  app.send('pointermove', 330, 40);
   await settle();
-  assert.equal(app.sources[0].buffer.note, './samples/A6.mp3');
+  assert.equal(app.sources[1].buffer.note, './samples/A6.mp3');
   assert.equal(app.decoded.length, 19);
 });
 
 test('notes are placed across a stereo room without losing the dry signal', async () => {
   const app = setup();
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 50);
+  app.send('pointerdown', 60, 40);
   await settle();
-  app.send('pointermove', 330, 50);
+  app.send('pointermove', 330, 40);
   await settle();
   assert.ok(app.pans[0].pan.value < 0);
   assert.ok(app.pans[1].pan.value > 0);
@@ -212,8 +237,7 @@ test('sustained samples loop at a matching waveform rather than a click', async 
   const app = setup({
     sampleBuffer: { duration: 3, sampleRate: 1000, length: 3000, numberOfChannels: 1, getChannelData: () => data }
   });
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   await settle();
   assert.equal(app.sources[0].loopStart, 0.75);
   assert.equal(app.sources[0].loopEnd, 2.8);
@@ -224,14 +248,13 @@ test('all ten holes use Richter tuning in both directions', async () => {
   const draw = ['B3', 'E4', 'Ab4', 'B4', 'D5', 'Gb5', 'Ab5', 'B5', 'D6', 'Gb6'];
   for (let hole = 0; hole < 10; hole++) {
     const x = 60 + hole * 30;
-    for (const [direction, note] of [[-1, blow[hole]], [1, draw[hole]]]) {
+    for (const [y, note, half] of [[25, blow[hole], 'blow'], [75, draw[hole], 'draw']]) {
       const app = setup();
-      app.send('pointerdown', x, 50);
-      app.send('pointermove', x, 50 + direction * 10);
+      app.send('pointerdown', x, y);
       await settle();
       assert.equal(app.sources[0].buffer.note, `./samples/${note}.mp3`, `${hole + 1}: ${note}`);
-      assert.ok(app.holes[hole].active.has('active'));
-      app.send('pointerup', x, 50);
+      assert.ok(app.holes[hole].active.has(half));
+      app.send('pointerup', x, y);
     }
   }
 });
@@ -243,11 +266,9 @@ test('hiding the page stops all voices and invalidates pending samples', async (
       ? new Promise(resolve => { resolveSample = resolve; })
       : Promise.resolve({ ok: true })
   });
-  app.send('pointerdown', 60, 60, 1);
-  app.send('pointermove', 60, 40, 1);
+  app.send('pointerdown', 60, 40, 1);
   await settle();
-  app.send('pointerdown', 90, 60, 2);
-  app.send('pointermove', 90, 40, 2);
+  app.send('pointerdown', 90, 40, 2);
   app.document.hidden = true;
   app.documentListeners.visibilitychange();
   assert.ok(app.sources[0].stopped);
@@ -257,13 +278,12 @@ test('hiding the page stops all voices and invalidates pending samples', async (
   assert.equal(app.sources.length, 1);
 });
 
-test('a quick swipe still plays when its sample arrives after release', async () => {
+test('a quick tap still plays when its sample arrives after release', async () => {
   let resolveSample;
   const app = setup({
     fetchSample: url => url.includes('A3') ? new Promise(resolve => { resolveSample = resolve; }) : Promise.resolve({ ok: true })
   });
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   app.send('pointerup', 60, 40);
   resolveSample({ ok: true });
   await settle();
@@ -271,13 +291,12 @@ test('a quick swipe still plays when its sample arrives after release', async ()
   assert.ok(app.sources[0].stopped);
 });
 
-test('hiding the page cancels a quick swipe waiting for a sample', async () => {
+test('hiding the page cancels a quick tap waiting for a sample', async () => {
   let resolveSample;
   const app = setup({
     fetchSample: url => url.includes('A3') ? new Promise(resolve => { resolveSample = resolve; }) : Promise.resolve({ ok: true })
   });
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   app.send('pointerup', 60, 40);
   app.document.hidden = true;
   app.documentListeners.visibilitychange();
@@ -286,35 +305,32 @@ test('hiding the page cancels a quick swipe waiting for a sample', async () => {
   assert.equal(app.sources.length, 0);
 });
 
-test('cancelled gestures never play delayed samples', async () => {
+test('cancelled touches never play delayed samples', async () => {
   let resolveSample;
   const app = setup({
     fetchSample: url => url.includes('A3') ? new Promise(resolve => { resolveSample = resolve; }) : Promise.resolve({ ok: true })
   });
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   app.send('pointercancel', 60, 40);
   resolveSample({ ok: true });
   await settle();
   assert.equal(app.sources.length, 0);
 });
 
-test('sample failures are visible and the next gesture can retry', async () => {
+test('sample failures are visible and the next touch can retry', async () => {
   let attempts = 0;
   const app = setup({
     fetchSample: url => Promise.resolve(url.includes('A3') && ++attempts < 3
       ? { ok: false, status: 503 } : { ok: true })
   });
   await settle();
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   await settle();
   assert.ok(app.instrumentClasses.has('audio-error'));
   assert.match(app.status.textContent, /volumen/);
   assert.ok(app.errors.length);
   app.send('pointerup', 60, 40);
-  app.send('pointerdown', 60, 60);
-  app.send('pointermove', 60, 40);
+  app.send('pointerdown', 60, 40);
   await settle();
   assert.equal(app.sources[0].buffer.note, './samples/A3.mp3');
   assert.equal(app.instrumentClasses.has('audio-error'), false);
