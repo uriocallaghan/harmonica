@@ -24,6 +24,30 @@ function prepareAudio() {
   }
 }
 
+function findLoop(buffer) {
+  const rate = buffer.sampleRate;
+  const start = Math.floor(Math.min(0.8, buffer.duration * 0.25) * rate);
+  const firstEnd = Math.max(start + 16, Math.floor((buffer.duration - 0.35) * rate));
+  const lastEnd = Math.min(buffer.length - 9, Math.floor((buffer.duration - 0.1) * rate));
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
+  let bestEnd = firstEnd;
+  let bestError = Infinity;
+  for (let end = firstEnd; end <= lastEnd; end++) {
+    let error = 0;
+    for (const channel of channels) {
+      for (let offset = -8; offset < 8; offset++) {
+        const difference = channel[start + offset] - channel[end + offset];
+        error += difference * difference;
+      }
+    }
+    if (error < bestError) {
+      bestError = error;
+      bestEnd = end;
+    }
+  }
+  return { buffer, loopStart: start / rate, loopEnd: bestEnd / rate };
+}
+
 function sample(note) {
   if (!buffers.has(note)) {
     const promise = fetch(`./samples/${note}.mp3`)
@@ -32,6 +56,7 @@ function sample(note) {
         return response.arrayBuffer();
       })
       .then(data => audio.decodeAudioData(data))
+      .then(findLoop)
       .catch(error => {
         buffers.delete(note);
         console.error('Unable to load harmonica sample:', error);
@@ -46,14 +71,19 @@ function coordinates(event) {
   const rect = instrument.getBoundingClientRect();
   const portrait = window.matchMedia('(orientation: portrait)').matches;
   return portrait
-    ? { x: event.clientY - rect.top, y: rect.right - event.clientX, width: rect.height, height: rect.width }
-    : { x: event.clientX - rect.left, y: event.clientY - rect.top, width: rect.width, height: rect.height };
+    ? { y: rect.right - event.clientX, height: rect.width }
+    : { y: event.clientY - rect.top, height: rect.height };
 }
 
-function holeAt(point) {
-  // Match the horizontal padding and gap around the ten visible reeds.
-  const padding = Math.min(18, Math.max(10, point.width * 0.015)) + 2;
-  return Math.max(0, Math.min(9, Math.floor((point.x - padding) / (point.width - 2 * padding) * 10)));
+function holeAt(event) {
+  const portrait = window.matchMedia('(orientation: portrait)').matches;
+  const first = holes[0].getBoundingClientRect();
+  const last = holes[holes.length - 1].getBoundingClientRect();
+  const position = portrait ? event.clientY : event.clientX;
+  const firstCenter = portrait ? first.top + first.height / 2 : first.left + first.width / 2;
+  const lastCenter = portrait ? last.top + last.height / 2 : last.left + last.width / 2;
+  return Math.max(0, Math.min(holes.length - 1,
+    Math.round((position - firstCenter) / (lastCenter - firstCenter) * (holes.length - 1))));
 }
 
 function releaseVoice(pointer) {
@@ -82,15 +112,15 @@ function play(pointer) {
   pointer.loading = true;
   const request = ++pointer.request;
   releaseVoice(pointer);
-  sample(note).then(buffer => {
+  sample(note).then(({ buffer, loopStart, loopEnd }) => {
     if (!pointers.has(pointer.id) || pointer.request !== request || !pointer.direction) return;
     pointer.loading = false;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
     source.buffer = buffer;
     source.loop = true;
-    source.loopStart = Math.min(0.25, buffer.duration * 0.2);
-    source.loopEnd = Math.max(source.loopStart + 0.01, buffer.duration - Math.min(0.15, buffer.duration * 0.1));
+    source.loopStart = loopStart;
+    source.loopEnd = loopEnd;
     source.playbackRate.value = pointer.rate;
     source.connect(gain);
     gain.connect(output);
@@ -112,7 +142,7 @@ instrument.addEventListener('pointerdown', event => {
   instrument.setPointerCapture(event.pointerId);
   const point = coordinates(event);
   pointers.set(event.pointerId, {
-    id: event.pointerId, hole: holeAt(point), lastY: point.y,
+    id: event.pointerId, hole: holeAt(event), lastY: point.y,
     turnY: point.y, movement: 0, direction: null, note: null,
     request: 0, rate: 1, voice: null, loading: false
   });
@@ -136,7 +166,7 @@ instrument.addEventListener('pointermove', event => {
       }
     }
   }
-  pointer.hole = holeAt(point);
+  pointer.hole = holeAt(event);
   pointer.rate = Math.pow(2, -Math.min(1, Math.abs(point.y - pointer.turnY) / (point.height * 0.55)) / 12);
   if (pointer.direction) play(pointer);
   updateLights();
@@ -154,13 +184,18 @@ function endPointer(event) {
 instrument.addEventListener('pointerup', endPointer);
 instrument.addEventListener('pointercancel', endPointer);
 instrument.addEventListener('lostpointercapture', endPointer);
-window.addEventListener('blur', () => {
+function endAllPointers() {
   for (const pointer of pointers.values()) {
     pointer.request++;
     releaseVoice(pointer);
   }
   pointers.clear();
   updateLights();
+}
+
+window.addEventListener('blur', endAllPointers);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) endAllPointers();
 });
 
 if ('serviceWorker' in navigator) {

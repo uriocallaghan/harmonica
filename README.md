@@ -16,6 +16,10 @@ Serve this directory over HTTPS (or localhost). On iPhone, open it in Safari
 and use Share → Add to Home Screen. After the first visit and once the app has
 finished loading, it can also be played offline. iOS requires a touch before
 audio can start; check the device's silent mode and volume if necessary.
+The app checks for updated interface files when online. If sample files change,
+increment the cache version in `sw.js` so installed copies receive them.
+
+Run the interaction regression tests with `node --test`.
 
 The sound is based on the FluidR3 GM harmonica soundfont by Frank Wen, converted
 to MP3 by Benjamin Gleitzman. The samples are distributed under
