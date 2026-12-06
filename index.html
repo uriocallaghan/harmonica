@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#181714">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Harmonica">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <title>Harmonica</title>
+</head>
+<body>
+  <main class="stage">
+    <div class="ambient ambient-left"></div>
+    <div class="ambient ambient-right"></div>
+    <div class="instrument" id="instrument" role="application" aria-label="Armónica en la. Desliza hacia arriba para soplar y hacia abajo para aspirar.">
+      <div class="top-edge"></div>
+      <div class="holes" id="holes" aria-hidden="true">
+        <div class="hole"><i></i></div><div class="hole"><i></i></div>
+        <div class="hole"><i></i></div><div class="hole"><i></i></div>
+        <div class="hole"><i></i></div><div class="hole"><i></i></div>
+        <div class="hole"><i></i></div><div class="hole"><i></i></div>
+        <div class="hole"><i></i></div><div class="hole"><i></i></div>
+      </div>
+      <div class="bottom-edge"></div>
+    </div>
+    <div class="footer-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
