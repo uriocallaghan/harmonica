@@ -12,12 +12,14 @@ function setup() {
   const key = request => new URL(typeof request === 'string' ? request : request.url, base).href;
   const cache = {
     match: async request => entries.get(key(request)),
-    put: async (request, response) => { entries.set(key(request), response); }
+    put: async (request, response) => { entries.set(key(request), response); },
+    addAll: async files => { for (const file of files) entries.set(key(file), { body: `installed ${file}` }); }
   };
   const self = {
     registration: { scope: base },
     addEventListener: (type, handler) => { handlers[type] = handler; }
   };
+  self.skipWaiting = () => {};
   vm.runInNewContext(fs.readFileSync('sw.js', 'utf8'), {
     self, URL, console,
     caches: { open: async () => cache },
@@ -35,7 +37,12 @@ function setup() {
     });
     return response && await response;
   }
-  return { entries, key, fetchThroughWorker, setOnline: value => { online = value; }, requests: () => requests };
+  async function install() {
+    let done;
+    handlers.install({ waitUntil: promise => { done = promise; } });
+    await done;
+  }
+  return { entries, key, fetchThroughWorker, install, setOnline: value => { online = value; }, requests: () => requests };
 }
 
 test('interface files refresh online and fall back to the updated offline copy', async () => {
@@ -53,9 +60,11 @@ test('offline navigation with a query uses the cached page', async () => {
   assert.equal((await app.fetchThroughWorker('./?installed', 'navigate')).body, 'page');
 });
 
-test('cached samples play without a network request', async () => {
+test('installing caches the reed engine so the instrument plays offline', async () => {
   const app = setup();
-  app.entries.set(app.key('./samples/A3.mp3'), { body: 'sample' });
-  assert.equal((await app.fetchThroughWorker('./samples/A3.mp3')).body, 'sample');
-  assert.equal(app.requests(), 0);
+  await app.install();
+  assert.ok(app.entries.has(app.key('./reed-processor.js')));
+  assert.ok([...app.entries.keys()].every(url => !url.includes('/samples/')));
+  app.setOnline(false);
+  assert.equal((await app.fetchThroughWorker('./reed-processor.js')).body, 'installed ./reed-processor.js');
 });

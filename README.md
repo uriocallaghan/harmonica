@@ -6,10 +6,26 @@ the lower half to draw: the note starts as soon as the finger lands. Slide
 sideways to change holes, or across the middle to switch between blow and
 draw. Several fingers can play at once. Lift your finger to stop.
 The instrument also rotates its playing surface on a portrait-oriented phone.
-Both notes of the touched hole are decoded as soon as the finger touches the
-instrument; the remaining notes are prepared in the background. A short stereo
-room and subtle hole-dependent panning add space without replacing the direct
-sound. Stereo is most noticeable with headphones or external speakers.
+There are no recordings: every note is synthesised in real time by a
+physical model of the harmonica's free reeds, so nothing has to load before
+the first note. A short stereo room and subtle hole-dependent panning add space
+without replacing the direct sound. Stereo is most noticeable with headphones
+or external speakers.
+
+## Sound engine
+
+`reed-processor.js` runs in an AudioWorklet. Each sounding reed is a damped
+mass-spring cantilever driven by the pressure in the chamber in front of it.
+Air reaches that chamber from the player through an orifice and leaves through
+the reed's slot; both flows follow Bernoulli's law, and the slot's open area
+depends on whether the reed is above the plate, inside the slot or through it.
+The compressibility of the air in the chamber makes the reed self-oscillate
+(Millot & Baumann's minimal free-reed model). The radiated sound is the time
+derivative of the air the slot flow and the swinging reed push outward,
+softened by the cover plates. A tongued pressure attack makes the reed speak
+within a few milliseconds, and released reeds ring down naturally.
+`tests/reed.test.cjs` runs the engine offline and checks that every reed
+oscillates in tune, speaks at once and stays stable.
 
 The ten holes use standard Richter tuning:
 
@@ -18,25 +34,14 @@ The ten holes use standard Richter tuning:
 | Blow | A3 | C♯4 | E4 | A4 | C♯5 | E5 | A5 | C♯6 | E6 | A6 |
 | Draw | B3 | E4 | G♯4 | B4 | D5 | F♯5 | G♯5 | B5 | D6 | F♯6 |
 
-Serve this directory over HTTPS (or localhost). On iPhone, open it in Safari
-and use Share → Add to Home Screen. After the first visit and once the app has
-finished loading, it can also be played offline. iOS requires a touch before
-audio can start. Raise the iPhone's media volume while playing. On Safari
-versions that support the Audio Session API, the app requests playback mode so
-the silent switch does not mute it. On older versions, turn silent mode off.
-If the hole numbers turn red, audio or a sample could not be loaded: check
-the connection, reload the app and try again.
-The app checks for updated interface files when online. If sample files change,
-increment the cache version in `sw.js` so installed copies receive them.
+Serve this directory over HTTPS (or localhost): AudioWorklet needs a secure
+context. On iPhone (iOS 14.5 or later), open it in Safari and use Share → Add
+to Home Screen. After the first visit it can also be played offline. iOS
+requires a touch before audio can start. Raise the iPhone's media volume while
+playing. On Safari versions that support the Audio Session API, the app
+requests playback mode so the silent switch does not mute it. On older
+versions, turn silent mode off. If the hole numbers turn red, audio could not
+start: reload the app and try again. The app checks for updated files when
+online; increment the cache version in `sw.js` when files are added or removed.
 
-Run the interaction regression tests with `node --test`.
-
-The main sound uses [basic-harmonica](https://github.com/michael02022/basic-harmonica)
-recordings by michael02022, released under
-[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The seven
-recorded notes are transposed and tuned using the source instrument's SFZ
-mapping. If FLAC decoding is unavailable, the app falls back to the FluidR3 GM
-harmonica soundfont by Frank Wen, converted to MP3 by Benjamin Gleitzman and distributed under
-[CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
-[Source and license information](https://github.com/gleitz/midi-js-soundfonts).
-Envelopes are applied in the app.
+Run the interaction and sound engine tests with `node --test`.

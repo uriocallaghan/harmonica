@@ -1,35 +1,47 @@
 const blow = ['A3', 'Db4', 'E4', 'A4', 'Db5', 'E5', 'A5', 'Db6', 'E6', 'A6'];
 const draw = ['B3', 'E4', 'Ab4', 'B4', 'D5', 'Gb5', 'Ab5', 'B5', 'D6', 'Gb6'];
-const instrument = document.querySelector('#instrument');
-const holes = [...document.querySelectorAll('.hole')];
-const status = document.querySelector('#audio-status');
-const pointers = new Map();
-const buffers = new Map();
-const encodedSamples = new Map();
-const notes = {
+const midi = {
   A3: 57, B3: 59, Db4: 61, E4: 64, Ab4: 68, A4: 69, B4: 71,
   Db5: 73, D5: 74, E5: 76, Gb5: 78, Ab5: 80, A5: 81, B5: 83,
   Db6: 85, D6: 86, E6: 88, Gb6: 90, A6: 93
 };
-const recordings = [
-  { max: 65, key: 64, cents: 0 },
-  { max: 69, key: 67, cents: -16 },
-  { max: 74, key: 72, cents: -19 },
-  { max: 77, key: 76, cents: -5 },
-  { max: 83, key: 79, cents: -14 },
-  { max: 86, key: 84, cents: -18 },
-  { max: 127, key: 88, cents: -26 }
-];
+const instrument = document.querySelector('#instrument');
+const holes = [...document.querySelectorAll('.hole')];
+const status = document.querySelector('#audio-status');
+const pointers = new Map();
 let audio;
 let output;
-let interruption = 0;
+let engine;
 let unlocked = false;
-let warming = false;
 
 function audioError(message, error) {
   console.error(message, error);
   instrument.classList.add('audio-error');
   status.textContent = 'No se ha podido reproducir el sonido. Comprueba el volumen y vuelve a tocar.';
+}
+
+function startEngine() {
+  if (!audio.audioWorklet || !window.AudioWorkletNode) {
+    audioError('AudioWorklet is not available');
+    return;
+  }
+  engine = audio.audioWorklet.addModule('./reed-processor.js').then(() => {
+    const node = new window.AudioWorkletNode(audio, 'harmonica', { numberOfInputs: 0, outputChannelCount: [2] });
+    node.connect(output);
+    if (audio.state === 'running') {
+      instrument.classList.remove('audio-error');
+      status.textContent = '';
+    }
+    return node;
+  });
+  engine.catch(error => {
+    engine = null;
+    audioError('Unable to start the reed engine:', error);
+  });
+}
+
+function send(message) {
+  if (engine) engine.then(node => node.port.postMessage(message), () => {});
 }
 
 function prepareAudio() {
@@ -90,114 +102,19 @@ function prepareAudio() {
   }
   if (audio.state !== 'running') {
     audio.resume().then(() => {
-      if (audio.state === 'running') {
+      if (audio.state !== 'running') {
+        audioError('Audio context did not start:', audio.state);
+      } else if (engine) {
         instrument.classList.remove('audio-error');
         status.textContent = '';
-      } else {
-        audioError('Audio context did not start:', audio.state);
       }
     }).catch(error => audioError('Unable to start audio:', error));
   } else {
     instrument.classList.remove('audio-error');
     status.textContent = '';
   }
+  if (!engine) startEngine();
   return true;
-}
-
-function findLoop(buffer) {
-  const rate = buffer.sampleRate;
-  const start = Math.floor(Math.min(0.8, buffer.duration * 0.25) * rate);
-  const firstEnd = Math.max(start + 16, Math.floor((buffer.duration - 0.35) * rate));
-  const lastEnd = Math.min(buffer.length - 9, Math.floor((buffer.duration - 0.1) * rate));
-  const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
-  let bestEnd = firstEnd;
-  let bestError = Infinity;
-  for (let end = firstEnd; end <= lastEnd; end++) {
-    let error = 0;
-    for (const channel of channels) {
-      for (let offset = -8; offset < 8; offset++) {
-        const difference = channel[start + offset] - channel[end + offset];
-        error += difference * difference;
-      }
-    }
-    if (error < bestError) {
-      bestError = error;
-      bestEnd = end;
-    }
-  }
-  let energy = 0;
-  let count = 0;
-  for (const channel of channels) {
-    for (let i = start; i < Math.min(buffer.length, start + rate); i++) {
-      energy += channel[i] * channel[i];
-      count++;
-    }
-  }
-  const rms = Math.sqrt(energy / count);
-  if (!Number.isFinite(rms) || rms < 0.00001) throw new Error('Empty harmonica sample');
-  return { buffer, loopStart: start / rate, loopEnd: bestEnd / rate, level: Math.min(12, 0.14 / rms) };
-}
-
-function encodedSample(path) {
-  if (!encodedSamples.has(path)) {
-    const promise = fetch(path)
-      .then(response => {
-        if (!response.ok) throw new Error(`Sample ${path}: ${response.status}`);
-        return response.arrayBuffer();
-      })
-      .catch(error => {
-        encodedSamples.delete(path);
-        console.error('Unable to load harmonica sample:', error);
-        throw error;
-      });
-    encodedSamples.set(path, promise);
-  }
-  return encodedSamples.get(path);
-}
-
-function decodedSample(path) {
-  if (!buffers.has(path)) {
-    const promise = encodedSample(path)
-      .then(data => audio.decodeAudioData(data.slice(0)))
-      .then(findLoop)
-      .catch(error => {
-        buffers.delete(path);
-        throw error;
-      });
-    buffers.set(path, promise);
-  }
-  return buffers.get(path);
-}
-
-function sample(note) {
-  const midi = notes[note];
-  const index = recordings.findIndex(recording => midi <= recording.max);
-  const recording = recordings[index];
-  const rate = Math.pow(2, (midi - recording.key + recording.cents / 100) / 12);
-  return decodedSample(`./samples/acoustic/${index + 1}.flac`)
-    .then(data => ({ ...data, rate }))
-    .catch(error => {
-      console.warn('Acoustic sample unavailable, using fallback:', error);
-      return decodedSample(`./samples/${note}.mp3`).then(data => ({ ...data, rate: 1 }));
-    });
-}
-
-function warmSamples() {
-  if (warming) return;
-  warming = true;
-  const notes = [...new Set([...blow, ...draw])];
-  let index = 0;
-  const next = () => {
-    if (index >= notes.length) return;
-    const note = notes[index++];
-    sample(note).catch(error => console.error('Unable to prepare harmonica sample:', error))
-      .then(() => setTimeout(next, 20));
-  };
-  setTimeout(next, 50);
-}
-
-for (let index = 1; index <= recordings.length; index++) {
-  encodedSample(`./samples/acoustic/${index}.flac`).catch(() => {});
 }
 
 function coordinates(event) {
@@ -219,22 +136,6 @@ function holeAt(event) {
     Math.round((position - firstCenter) / (lastCenter - firstCenter) * (holes.length - 1))));
 }
 
-function releaseVoice(pointer) {
-  if (!pointer.voice) return;
-  const { source, gain } = pointer.voice;
-  const now = audio.currentTime;
-  if (gain.gain.cancelAndHoldAtTime) {
-    gain.gain.cancelAndHoldAtTime(now);
-  } else {
-    const level = gain.gain.value;
-    gain.gain.cancelScheduledValues(now);
-    gain.gain.setValueAtTime(level, now);
-  }
-  gain.gain.setTargetAtTime(0, now, 0.035);
-  source.stop(now + 0.2);
-  pointer.voice = null;
-}
-
 function directionAt(event) {
   const point = coordinates(event);
   return point.y < point.height / 2 ? 'blow' : 'draw';
@@ -253,62 +154,23 @@ function updateLights() {
   });
 }
 
+function frequency(note) {
+  return 440 * Math.pow(2, (midi[note] - 69) / 12);
+}
+
 function play(pointer) {
   const note = (pointer.direction === 'blow' ? blow : draw)[pointer.hole];
-  if (pointer.note === note && pointer.voice) {
-    const { source, gain, filter, level, baseRate } = pointer.voice;
-    source.playbackRate.setTargetAtTime(pointer.rate * baseRate, audio.currentTime, 0.04);
-    gain.gain.setTargetAtTime(level * pointer.expression, audio.currentTime, 0.04);
-    filter.frequency.setTargetAtTime(6000 + pointer.expression * 4000, audio.currentTime, 0.04);
-    return;
-  }
-  if (pointer.note === note && pointer.loading) return;
+  if (pointer.note === note) return;
+  release(pointer);
   pointer.note = note;
-  pointer.loading = true;
-  const request = ++pointer.request;
-  releaseVoice(pointer);
-  const generation = interruption;
-  sample(note).then(({ buffer, loopStart, loopEnd, level, rate }) => {
-    const held = pointers.get(pointer.id) === pointer;
-    const quickRelease = pointer.endedAt !== null && performance.now() - pointer.endedAt < 1500;
-    if ((!held && !quickRelease) || pointer.request !== request || generation !== interruption || document.hidden) return;
-    pointer.loading = false;
-    const source = audio.createBufferSource();
-    const gain = audio.createGain();
-    const filter = audio.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 6000 + pointer.expression * 4000;
-    source.buffer = buffer;
-    source.loop = true;
-    source.loopStart = loopStart;
-    source.loopEnd = loopEnd;
-    source.playbackRate.value = pointer.rate * rate;
-    source.connect(filter);
-    filter.connect(gain);
-    if (audio.createStereoPanner) {
-      const pan = audio.createStereoPanner();
-      pan.pan.value = (pointer.hole / 9 - 0.5) * 0.5;
-      gain.connect(pan);
-      pan.connect(output);
-    } else {
-      gain.connect(output);
-    }
-    gain.gain.setValueAtTime(0, audio.currentTime);
-    gain.gain.linearRampToValueAtTime(level * pointer.expression, audio.currentTime + 0.018);
-    source.start();
-    if (held) {
-      pointer.voice = { source, gain, filter, level, baseRate: rate };
-    } else {
-      gain.gain.setTargetAtTime(0, audio.currentTime + 0.12, 0.035);
-      source.stop(audio.currentTime + 0.32);
-    }
-  }).catch(error => {
-    if (pointer.request === request) {
-      pointer.loading = false;
-      pointer.note = null;
-      audioError('Unable to play harmonica sample:', error);
-    }
-  });
+  pointer.key = `${pointer.id}:${++pointer.count}`;
+  send({ type: 'on', key: pointer.key, frequency: frequency(note), pan: (pointer.hole / 9 - 0.5) * 0.5 });
+}
+
+function release(pointer) {
+  if (pointer.key) send({ type: 'off', key: pointer.key });
+  pointer.key = null;
+  pointer.note = null;
 }
 
 instrument.addEventListener('touchstart', prepareAudio, { passive: true });
@@ -319,15 +181,9 @@ instrument.addEventListener('pointerdown', event => {
   event.preventDefault();
   if (!prepareAudio()) return;
   instrument.setPointerCapture(event.pointerId);
-  const pointer = {
-    id: event.pointerId, hole: holeAt(event), direction: directionAt(event), note: null,
-    request: 0, rate: 1, expression: 0.8, voice: null, loading: false, endedAt: null
-  };
+  const pointer = { id: event.pointerId, hole: holeAt(event), direction: directionAt(event), note: null, key: null, count: 0 };
   pointers.set(event.pointerId, pointer);
   play(pointer);
-  const other = (pointer.direction === 'blow' ? draw : blow)[pointer.hole];
-  sample(other).catch(error => console.error('Unable to prepare harmonica sample:', error));
-  warmSamples();
   updateLights();
 });
 
@@ -347,12 +203,7 @@ instrument.addEventListener('pointermove', event => {
 function endPointer(event) {
   const pointer = pointers.get(event.pointerId);
   if (!pointer) return;
-  if (event.type === 'pointerup' && pointer.loading) {
-    pointer.endedAt = performance.now();
-  } else {
-    pointer.request++;
-  }
-  releaseVoice(pointer);
+  release(pointer);
   pointers.delete(event.pointerId);
   updateLights();
 }
@@ -360,13 +211,11 @@ function endPointer(event) {
 instrument.addEventListener('pointerup', endPointer);
 instrument.addEventListener('pointercancel', endPointer);
 instrument.addEventListener('lostpointercapture', endPointer);
+
 function endAllPointers() {
-  interruption++;
-  for (const pointer of pointers.values()) {
-    pointer.request++;
-    releaseVoice(pointer);
-  }
+  for (const pointer of pointers.values()) release(pointer);
   pointers.clear();
+  send({ type: 'stop' });
   updateLights();
 }
 
