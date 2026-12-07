@@ -31,8 +31,12 @@ increment the cache version in `sw.js` so installed copies receive them.
 
 Run the interaction regression tests with `node --test`.
 
-The sound is based on the FluidR3 GM harmonica soundfont by Frank Wen, converted
-to MP3 by Benjamin Gleitzman. The samples are distributed under
+The main sound uses [basic-harmonica](https://github.com/michael02022/basic-harmonica)
+recordings by michael02022, released under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The seven
+recorded notes are transposed and tuned using the source instrument's SFZ
+mapping. If FLAC decoding is unavailable, the app falls back to the FluidR3 GM
+harmonica soundfont by Frank Wen, converted to MP3 by Benjamin Gleitzman and distributed under
 [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
 [Source and license information](https://github.com/gleitz/midi-js-soundfonts).
 Envelopes are applied in the app.

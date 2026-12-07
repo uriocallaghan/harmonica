@@ -6,6 +6,20 @@ const status = document.querySelector('#audio-status');
 const pointers = new Map();
 const buffers = new Map();
 const encodedSamples = new Map();
+const notes = {
+  A3: 57, B3: 59, Db4: 61, E4: 64, Ab4: 68, A4: 69, B4: 71,
+  Db5: 73, D5: 74, E5: 76, Gb5: 78, Ab5: 80, A5: 81, B5: 83,
+  Db6: 85, D6: 86, E6: 88, Gb6: 90, A6: 93
+};
+const recordings = [
+  { max: 65, key: 64, cents: 0 },
+  { max: 69, key: 67, cents: -16 },
+  { max: 74, key: 72, cents: -19 },
+  { max: 77, key: 76, cents: -5 },
+  { max: 83, key: 79, cents: -14 },
+  { max: 86, key: 84, cents: -18 },
+  { max: 127, key: 88, cents: -26 }
+];
 let audio;
 let output;
 let interruption = 0;
@@ -124,35 +138,48 @@ function findLoop(buffer) {
   return { buffer, loopStart: start / rate, loopEnd: bestEnd / rate, level: Math.min(12, 0.14 / rms) };
 }
 
-function encodedSample(note) {
-  if (!encodedSamples.has(note)) {
-    const promise = fetch(`./samples/${note}.mp3`)
+function encodedSample(path) {
+  if (!encodedSamples.has(path)) {
+    const promise = fetch(path)
       .then(response => {
-        if (!response.ok) throw new Error(`Sample ${note}: ${response.status}`);
+        if (!response.ok) throw new Error(`Sample ${path}: ${response.status}`);
         return response.arrayBuffer();
       })
       .catch(error => {
-        encodedSamples.delete(note);
+        encodedSamples.delete(path);
         console.error('Unable to load harmonica sample:', error);
         throw error;
       });
-    encodedSamples.set(note, promise);
+    encodedSamples.set(path, promise);
   }
-  return encodedSamples.get(note);
+  return encodedSamples.get(path);
 }
 
-function sample(note) {
-  if (!buffers.has(note)) {
-    const promise = encodedSample(note)
+function decodedSample(path) {
+  if (!buffers.has(path)) {
+    const promise = encodedSample(path)
       .then(data => audio.decodeAudioData(data.slice(0)))
       .then(findLoop)
       .catch(error => {
-        buffers.delete(note);
+        buffers.delete(path);
         throw error;
       });
-    buffers.set(note, promise);
+    buffers.set(path, promise);
   }
-  return buffers.get(note);
+  return buffers.get(path);
+}
+
+function sample(note) {
+  const midi = notes[note];
+  const index = recordings.findIndex(recording => midi <= recording.max);
+  const recording = recordings[index];
+  const rate = Math.pow(2, (midi - recording.key + recording.cents / 100) / 12);
+  return decodedSample(`./samples/acoustic/${index + 1}.flac`)
+    .then(data => ({ ...data, rate }))
+    .catch(error => {
+      console.warn('Acoustic sample unavailable, using fallback:', error);
+      return decodedSample(`./samples/${note}.mp3`).then(data => ({ ...data, rate: 1 }));
+    });
 }
 
 function warmSamples() {
@@ -169,8 +196,8 @@ function warmSamples() {
   setTimeout(next, 50);
 }
 
-for (const note of new Set([...blow, ...draw])) {
-  encodedSample(note).catch(() => {});
+for (let index = 1; index <= recordings.length; index++) {
+  encodedSample(`./samples/acoustic/${index}.flac`).catch(() => {});
 }
 
 function coordinates(event) {
@@ -196,7 +223,13 @@ function releaseVoice(pointer) {
   if (!pointer.voice) return;
   const { source, gain } = pointer.voice;
   const now = audio.currentTime;
-  gain.gain.cancelScheduledValues(now);
+  if (gain.gain.cancelAndHoldAtTime) {
+    gain.gain.cancelAndHoldAtTime(now);
+  } else {
+    const level = gain.gain.value;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(level, now);
+  }
   gain.gain.setTargetAtTime(0, now, 0.035);
   source.stop(now + 0.2);
   pointer.voice = null;
@@ -222,24 +255,36 @@ function updateLights() {
 
 function play(pointer) {
   const note = (pointer.direction === 'blow' ? blow : draw)[pointer.hole];
-  if (pointer.note === note && (pointer.voice || pointer.loading)) return;
+  if (pointer.note === note && pointer.voice) {
+    const { source, gain, filter, level, baseRate } = pointer.voice;
+    source.playbackRate.setTargetAtTime(pointer.rate * baseRate, audio.currentTime, 0.04);
+    gain.gain.setTargetAtTime(level * pointer.expression, audio.currentTime, 0.04);
+    filter.frequency.setTargetAtTime(6000 + pointer.expression * 4000, audio.currentTime, 0.04);
+    return;
+  }
+  if (pointer.note === note && pointer.loading) return;
   pointer.note = note;
   pointer.loading = true;
   const request = ++pointer.request;
   releaseVoice(pointer);
   const generation = interruption;
-  sample(note).then(({ buffer, loopStart, loopEnd, level }) => {
+  sample(note).then(({ buffer, loopStart, loopEnd, level, rate }) => {
     const held = pointers.get(pointer.id) === pointer;
     const quickRelease = pointer.endedAt !== null && performance.now() - pointer.endedAt < 1500;
     if ((!held && !quickRelease) || pointer.request !== request || generation !== interruption || document.hidden) return;
     pointer.loading = false;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
+    const filter = audio.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 6000 + pointer.expression * 4000;
     source.buffer = buffer;
     source.loop = true;
     source.loopStart = loopStart;
     source.loopEnd = loopEnd;
-    source.connect(gain);
+    source.playbackRate.value = pointer.rate * rate;
+    source.connect(filter);
+    filter.connect(gain);
     if (audio.createStereoPanner) {
       const pan = audio.createStereoPanner();
       pan.pan.value = (pointer.hole / 9 - 0.5) * 0.5;
@@ -249,10 +294,10 @@ function play(pointer) {
       gain.connect(output);
     }
     gain.gain.setValueAtTime(0, audio.currentTime);
-    gain.gain.linearRampToValueAtTime(level, audio.currentTime + 0.018);
+    gain.gain.linearRampToValueAtTime(level * pointer.expression, audio.currentTime + 0.018);
     source.start();
     if (held) {
-      pointer.voice = { source, gain };
+      pointer.voice = { source, gain, filter, level, baseRate: rate };
     } else {
       gain.gain.setTargetAtTime(0, audio.currentTime + 0.12, 0.035);
       source.stop(audio.currentTime + 0.32);
@@ -267,14 +312,16 @@ function play(pointer) {
 }
 
 instrument.addEventListener('touchstart', prepareAudio, { passive: true });
+instrument.addEventListener('touchend', prepareAudio, { passive: true });
+instrument.addEventListener('click', prepareAudio);
 
 instrument.addEventListener('pointerdown', event => {
   event.preventDefault();
   if (!prepareAudio()) return;
   instrument.setPointerCapture(event.pointerId);
   const pointer = {
-    id: event.pointerId, hole: holeAt(event), direction: directionAt(event),
-    note: null, request: 0, voice: null, loading: false, endedAt: null
+    id: event.pointerId, hole: holeAt(event), direction: directionAt(event), note: null,
+    request: 0, rate: 1, expression: 0.8, voice: null, loading: false, endedAt: null
   };
   pointers.set(event.pointerId, pointer);
   play(pointer);
