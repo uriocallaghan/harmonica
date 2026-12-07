@@ -1,4 +1,4 @@
-const CACHE = 'harmonica-v6';
+const CACHE = 'harmonica-v7';
 const FILES = [
   './', './index.html', './style.css', './app.js', './reed-processor.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'

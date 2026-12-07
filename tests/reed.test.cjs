@@ -62,7 +62,19 @@ const peak = (signal, from = 0, to = signal.length) => {
   return value;
 };
 
-test('every reed self-oscillates in tune, speaks at once and stays bounded', () => {
+function harmonic(signal, frequency) {
+  let re = 0;
+  let im = 0;
+  for (let i = 0; i < signal.length; i++) {
+    const window = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / signal.length);
+    const phase = 2 * Math.PI * frequency * i / RATE;
+    re += window * signal[i] * Math.cos(phase);
+    im += window * signal[i] * Math.sin(phase);
+  }
+  return Math.hypot(re, im);
+}
+
+test('every reed self-oscillates in tune, speaks like a tongued attack and stays bounded', () => {
   for (const midi of NOTES) {
     const frequency = hz(midi);
     const reed = engine();
@@ -73,8 +85,43 @@ test('every reed self-oscillates in tune, speaks at once and stays bounded', () 
     assert.ok(left.every(Number.isFinite), `${midi}: finite output`);
     const cents = 1200 * Math.log2(pitch(left, frequency) / frequency);
     assert.ok(Math.abs(cents) < 5, `${midi}: ${cents.toFixed(1)} cents`);
-    assert.ok(peak(left, 0, RATE * 0.012) > 0.8 * steady, `${midi}: speaks within 12 ms`);
+    assert.ok(peak(left, 0, RATE * 0.01) > 0.02 * steady, `${midi}: heard within 10 ms`);
+    assert.ok(peak(left, 0, RATE * 0.004) < 0.5 * steady, `${midi}: the reed takes a few cycles to build up`);
+    assert.ok(peak(left, 0, RATE * 0.04) > 0.75 * steady, `${midi}: full tone within 40 ms`);
   }
+});
+
+test('the tone is rich in harmonics with breath noise between them', () => {
+  const frequency = hz(69);
+  const reed = engine();
+  reed.send({ type: 'on', key: 'a', frequency, pan: 0 });
+  const { left } = reed.render(0.5);
+  const steady = left.slice(left.length - 16384);
+  const f0 = pitch(left, frequency);
+  const fundamental = harmonic(steady, f0);
+  for (let k = 2; k <= 6; k++) {
+    const level = 20 * Math.log10(harmonic(steady, k * f0) / fundamental);
+    assert.ok(level > -15, `harmonic ${k}: ${level.toFixed(1)} dB`);
+  }
+  const between = 20 * Math.log10(harmonic(steady, 6.5 * f0) / fundamental);
+  assert.ok(between > -70 && between < -20, `noise between harmonics: ${between.toFixed(1)} dB`);
+});
+
+test('the breath keeps the pitch and loudness alive, like a player', () => {
+  const frequency = hz(69);
+  const reed = engine();
+  reed.send({ type: 'on', key: 'a', frequency, pan: 0 });
+  const { left } = reed.render(1.2);
+  const pitches = [];
+  const levels = [];
+  for (let start = RATE * 0.2; start + 8192 <= left.length; start += RATE * 0.1) {
+    const window = left.slice(start, start + 8192);
+    pitches.push(1200 * Math.log2(pitch(window, frequency) / frequency));
+    levels.push(peak(window));
+  }
+  const spread = values => Math.max(...values) - Math.min(...values);
+  assert.ok(spread(pitches) > 0.2 && spread(pitches) < 10, `pitch wanders ${spread(pitches).toFixed(2)} cents`);
+  assert.ok(spread(levels) / Math.max(...levels) > 0.01, 'loudness wanders');
 });
 
 test('released reeds ring down briefly and are then removed', () => {

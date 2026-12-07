@@ -14,18 +14,33 @@ or external speakers.
 
 ## Sound engine
 
-`reed-processor.js` runs in an AudioWorklet. Each sounding reed is a damped
-mass-spring cantilever driven by the pressure in the chamber in front of it.
-Air reaches that chamber from the player through an orifice and leaves through
-the reed's slot; both flows follow Bernoulli's law, and the slot's open area
-depends on whether the reed is above the plate, inside the slot or through it.
-The compressibility of the air in the chamber makes the reed self-oscillate
-(Millot & Baumann's minimal free-reed model). The radiated sound is the time
-derivative of the air the slot flow and the swinging reed push outward,
-softened by the cover plates. A tongued pressure attack makes the reed speak
-within a few milliseconds, and released reeds ring down naturally.
+`reed-processor.js` runs in an AudioWorklet and models, for every sounding
+note, the air path of a real harmonica:
+
+- **Player.** The lung pressure builds up like a tongued attack, wanders
+  slowly as a real breath does (about a cent of pitch and a few percent of
+  loudness) and carries fast turbulence from the lips.
+- **Vocal tract.** A lossy waveguide between the lungs and the lips loads the
+  reed the way the player's mouth does and colours the breath.
+- **Comb chamber.** Air flows through the lips into a compressible chamber.
+- **Reed.** A damped mass-spring cantilever driven by the chamber pressure. It
+  swings through its slot, which is open above the plate and beyond it and
+  nearly closed (side clearance only) while the reed is inside; the edges are
+  rounded.
+- **Slot flow.** Unsteady Bernoulli flow: the air in the slot has mass. The
+  chamber pressure and the slot flow are solved together, implicitly, so the
+  stiff system stays stable, and every reed is computed with the same number
+  of steps per cycle.
+- **Radiation.** The sound is the time derivative of the air pushed out by the
+  slot flow and the swinging reed, plus the turbulent noise of the jet, which
+  pulses with every cycle. The cover plates and hands soften the top end.
+
+The constants were fitted against recordings of a real harmonica: harmonic
+profile, breath noise between the harmonics, attack time, pitch jitter and
+amplitude shimmer all fall within the ranges measured there.
 `tests/reed.test.cjs` runs the engine offline and checks that every reed
-oscillates in tune, speaks at once and stays stable.
+oscillates in tune, builds up like a tongued attack, is rich in harmonics with
+breath noise between them, keeps a living pitch and stays stable.
 
 The ten holes use standard Richter tuning:
 
