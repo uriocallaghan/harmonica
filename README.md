@@ -99,6 +99,7 @@ playing. On Safari versions that support the Audio Session API, the app
 requests playback mode so the silent switch does not mute it. On older
 versions, turn silent mode off. If the hole numbers turn red, audio could not
 start: reload the app and try again. The app checks for updated files when
-online; increment the cache version in `sw.js` when files are added or removed.
+online; increment the cache version in `sw.js` with every release, so a new
+version is installed and applied at once rather than on the launch after.
 
 Run the interaction and sound engine tests with `node --test`.

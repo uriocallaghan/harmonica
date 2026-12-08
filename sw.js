@@ -3,7 +3,7 @@
 // its sound engine never wait for the network. Each response also refreshes
 // its cache entry in the background, and a new worker (a new CACHE name)
 // re-downloads everything together; the page reloads into it when idle.
-const CACHE = 'harmonica-v8';
+const CACHE = 'harmonica-v9';
 const FILES = [
   './', './index.html', './style.css', './app.js', './reed-processor.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'
