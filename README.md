@@ -5,6 +5,11 @@ speaker grille with numbered holes. Touch the upper half of a hole to blow and
 the lower half to draw: the note starts as soon as the finger lands. Slide
 sideways to change holes, or across the middle to switch between blow and
 draw. Several fingers can play at once. Lift your finger to stop.
+Where the finger rests within its half shapes the breath, like a macro: near
+the hole numbers it is a soft, airy, slower-speaking breath; towards the top or
+bottom edge it is a strong, bright, tongued one. Moving the finger up or down
+while holding a note reshapes the same breath without restarting it, and no
+two breaths are quite alike.
 The instrument also rotates its playing surface on a portrait-oriented phone.
 There are no recordings: every note is synthesised in real time by a
 physical model of the harmonica's free reeds, so nothing has to load before
@@ -15,18 +20,29 @@ or external speakers.
 ## Sound engine
 
 `reed-processor.js` runs in an AudioWorklet and models, for every sounding
-note, the air path of a real harmonica:
+note, the air path of a real harmonica, after the free-reed models of Millot
+and Baumann and of Cottingham's measurements:
 
-- **Player.** The lung pressure builds up like a tongued attack, wanders
-  slowly as a real breath does (about a cent of pitch and a few percent of
-  loudness) and carries fast turbulence from the lips.
+- **Player.** The lung pressure opens at once to most of its value, as the
+  lips or tongue release it, then settles. It wanders slowly as a real breath
+  does (about a cent of pitch and a few percent of loudness) and carries fast
+  turbulence from the lips.
+- **Breath macro.** The finger position (0 at the numbers, 1 at the edge) sets
+  the breath pressure (0.75× to 1.4× normal), how fast the attack speaks
+  (18 ms to 4 ms), a puff at the start, how much air noise is heard and how
+  bright the cover plates and hands leave the sound. The pitch shift that
+  pressure brings is compensated so every position stays in tune.
+- **Every breath differs.** Each note draws its own small variations of
+  pressure, brightness, attack, puff, mouth size and breath wander, so
+  repeated notes never sound copied.
 - **Vocal tract.** A lossy waveguide between the lungs and the lips loads the
   reed the way the player's mouth does and colours the breath.
 - **Comb chamber.** Air flows through the lips into a compressible chamber.
-- **Reed.** A damped mass-spring cantilever driven by the chamber pressure. It
-  swings through its slot, which is open above the plate and beyond it and
-  nearly closed (side clearance only) while the reed is inside; the edges are
-  rounded.
+- **Reed.** A damped cantilever driven by the chamber pressure, resting about
+  a millimetre above its slot, as a real reed is set. How far the slot is open
+  is integrated along the reed's first bending mode, so the tip opens first
+  and the root last, and the sides keep a small clearance while the reed is
+  inside the slot.
 - **Slot flow.** Unsteady Bernoulli flow: the air in the slot has mass. The
   chamber pressure and the slot flow are solved together, implicitly, so the
   stiff system stays stable, and every reed is computed with the same number
@@ -36,11 +52,13 @@ note, the air path of a real harmonica:
   pulses with every cycle. The cover plates and hands soften the top end.
 
 The constants were fitted against recordings of a real harmonica: harmonic
-profile, breath noise between the harmonics, attack time, pitch jitter and
-amplitude shimmer all fall within the ranges measured there.
+profile, breath noise between the harmonics, waveform asymmetry, attack time,
+pitch jitter, amplitude shimmer and envelope fluctuation all fall within the
+ranges measured there.
 `tests/reed.test.cjs` runs the engine offline and checks that every reed
-oscillates in tune, builds up like a tongued attack, is rich in harmonics with
-breath noise between them, keeps a living pitch and stays stable.
+oscillates in tune, speaks like a tongued attack, is rich in harmonics with
+breath noise between them, keeps a living pitch, follows the breath macro in
+tune, varies from breath to breath and stays stable.
 
 The ten holes use standard Richter tuning:
 
@@ -51,8 +69,15 @@ The ten holes use standard Richter tuning:
 
 Serve this directory over HTTPS (or localhost): AudioWorklet needs a secure
 context. On iPhone (iOS 14.5 or later), open it in Safari and use Share → Add
-to Home Screen. After the first visit it can also be played offline. iOS
-requires a touch before audio can start. Raise the iPhone's media volume while
+to Home Screen. After the first visit it can also be played offline.
+
+The sound starts with the first touch, without waiting for anything: the app
+creates its audio graph and loads the reed engine as soon as the page opens,
+so the touch only has to unlock audio. The service worker answers every
+request from its cache first and refreshes the cache in the background, so a
+slow or absent network never delays the launch; a new version takes over at
+the next moment no finger is on the instrument. iOS requires a touch before
+audio can start. Raise the iPhone's media volume while
 playing. On Safari versions that support the Audio Session API, the app
 requests playback mode so the silent switch does not mute it. On older
 versions, turn silent mode off. If the hole numbers turn red, audio could not

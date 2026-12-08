@@ -44,6 +44,56 @@ function send(message) {
   if (engine) engine.then(node => node.port.postMessage(message), () => {});
 }
 
+function createAudio() {
+  if (audio) return true;
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) {
+    audioError('Web Audio is not available');
+    return false;
+  }
+  try {
+    audio = new AudioContext({ latencyHint: 'interactive' });
+  } catch (error) {
+    audioError('Unable to create audio context:', error);
+    return false;
+  }
+  const compressor = audio.createDynamicsCompressor();
+  compressor.threshold.value = -12;
+  compressor.knee.value = 12;
+  compressor.ratio.value = 4;
+  compressor.connect(audio.destination);
+  output = audio.createGain();
+  output.gain.value = 0.8;
+  output.connect(compressor);
+  const convolver = audio.createConvolver();
+  convolver.normalize = false;
+  const room = audio.createBuffer(2, Math.floor(audio.sampleRate * 0.65), audio.sampleRate);
+  for (let channel = 0; channel < 2; channel++) {
+    const data = room.getChannelData(channel);
+    let noise = channel + 1;
+    for (let i = 0; i < data.length; i++) {
+      noise = (noise * 16807) % 2147483647;
+      const time = i / audio.sampleRate;
+      data[i] = (noise / 2147483647 * 2 - 1) * 0.006 * Math.exp(-time * 7);
+    }
+    data[Math.floor(audio.sampleRate * (channel ? 0.023 : 0.014))] += 0.38;
+    data[Math.floor(audio.sampleRate * (channel ? 0.037 : 0.031))] += 0.2;
+  }
+  convolver.buffer = room;
+  const roomLevel = audio.createGain();
+  roomLevel.gain.value = 0.35;
+  output.connect(convolver);
+  convolver.connect(roomLevel);
+  roomLevel.connect(compressor);
+  return true;
+}
+
+// Build the audio graph and load the reed engine as soon as the page opens,
+// so the first touch only has to unlock audio, never wait for the engine.
+function loadAudio() {
+  if (createAudio() && !engine) startEngine();
+}
+
 function prepareAudio() {
   if (navigator.audioSession) {
     try {
@@ -52,47 +102,7 @@ function prepareAudio() {
       console.warn('Unable to set playback audio session:', error);
     }
   }
-  if (!audio) {
-    const AudioContext = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContext) {
-      audioError('Web Audio is not available');
-      return false;
-    }
-    try {
-      audio = new AudioContext();
-    } catch (error) {
-      audioError('Unable to create audio context:', error);
-      return false;
-    }
-    const compressor = audio.createDynamicsCompressor();
-    compressor.threshold.value = -12;
-    compressor.knee.value = 12;
-    compressor.ratio.value = 4;
-    compressor.connect(audio.destination);
-    output = audio.createGain();
-    output.gain.value = 0.8;
-    output.connect(compressor);
-    const convolver = audio.createConvolver();
-    convolver.normalize = false;
-    const room = audio.createBuffer(2, Math.floor(audio.sampleRate * 0.65), audio.sampleRate);
-    for (let channel = 0; channel < 2; channel++) {
-      const data = room.getChannelData(channel);
-      let noise = channel + 1;
-      for (let i = 0; i < data.length; i++) {
-        noise = (noise * 16807) % 2147483647;
-        const time = i / audio.sampleRate;
-        data[i] = (noise / 2147483647 * 2 - 1) * 0.006 * Math.exp(-time * 7);
-      }
-      data[Math.floor(audio.sampleRate * (channel ? 0.023 : 0.014))] += 0.38;
-      data[Math.floor(audio.sampleRate * (channel ? 0.037 : 0.031))] += 0.2;
-    }
-    convolver.buffer = room;
-    const roomLevel = audio.createGain();
-    roomLevel.gain.value = 0.35;
-    output.connect(convolver);
-    convolver.connect(roomLevel);
-    roomLevel.connect(compressor);
-  }
+  if (!createAudio()) return false;
   if (!unlocked) {
     const source = audio.createBufferSource();
     source.buffer = audio.createBuffer(1, 1, audio.sampleRate);
@@ -109,7 +119,7 @@ function prepareAudio() {
         status.textContent = '';
       }
     }).catch(error => audioError('Unable to start audio:', error));
-  } else {
+  } else if (engine) {
     instrument.classList.remove('audio-error');
     status.textContent = '';
   }
@@ -141,6 +151,15 @@ function directionAt(event) {
   return point.y < point.height / 2 ? 'blow' : 'draw';
 }
 
+// How far the finger is from the middle of the instrument, from 0 (next to
+// the hole numbers) to 1 (the outer edge): a breath macro, from a soft, airy
+// breath to a strong, bright, tongued one.
+function depthAt(event) {
+  const point = coordinates(event);
+  const half = point.height / 2;
+  return Math.max(0, Math.min(1, Math.abs(point.y - half) / half));
+}
+
 function updateLights() {
   const blowing = new Set();
   const drawing = new Set();
@@ -164,7 +183,10 @@ function play(pointer) {
   release(pointer);
   pointer.note = note;
   pointer.key = `${pointer.id}:${++pointer.count}`;
-  send({ type: 'on', key: pointer.key, frequency: frequency(note), pan: (pointer.hole / 9 - 0.5) * 0.5 });
+  send({
+    type: 'on', key: pointer.key, frequency: frequency(note), pan: (pointer.hole / 9 - 0.5) * 0.5,
+    macro: pointer.depth, draw: pointer.direction === 'draw'
+  });
 }
 
 function release(pointer) {
@@ -181,7 +203,10 @@ instrument.addEventListener('pointerdown', event => {
   event.preventDefault();
   if (!prepareAudio()) return;
   instrument.setPointerCapture(event.pointerId);
-  const pointer = { id: event.pointerId, hole: holeAt(event), direction: directionAt(event), note: null, key: null, count: 0 };
+  const pointer = {
+    id: event.pointerId, hole: holeAt(event), direction: directionAt(event), depth: depthAt(event),
+    note: null, key: null, count: 0
+  };
   pointers.set(event.pointerId, pointer);
   play(pointer);
   updateLights();
@@ -193,7 +218,15 @@ instrument.addEventListener('pointermove', event => {
   event.preventDefault();
   const hole = holeAt(event);
   const direction = directionAt(event);
-  if (hole === pointer.hole && direction === pointer.direction) return;
+  const depth = depthAt(event);
+  if (hole === pointer.hole && direction === pointer.direction) {
+    if (Math.abs(depth - pointer.depth) >= 0.01) {
+      pointer.depth = depth;
+      if (pointer.key) send({ type: 'set', key: pointer.key, macro: depth });
+    }
+    return;
+  }
+  pointer.depth = depth;
   pointer.hole = hole;
   pointer.direction = direction;
   play(pointer);
@@ -206,6 +239,7 @@ function endPointer(event) {
   release(pointer);
   pointers.delete(event.pointerId);
   updateLights();
+  reloadIfIdle();
 }
 
 instrument.addEventListener('pointerup', endPointer);
@@ -225,6 +259,19 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) endAllPointers();
 });
 
+let reloadWhenIdle = false;
+function reloadIfIdle() {
+  if (reloadWhenIdle && pointers.size === 0) window.location.reload();
+}
+
 if ('serviceWorker' in navigator) {
+  const updating = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener?.('controllerchange', () => {
+    if (!updating) return;
+    reloadWhenIdle = true;
+    reloadIfIdle();
+  });
   navigator.serviceWorker.register('./sw.js').catch(error => console.error('Service worker registration failed:', error));
 }
+
+loadAudio();

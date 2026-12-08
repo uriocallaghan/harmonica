@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function setup({ portrait = false, initialState = 'running', legacyAudio = false, audioSession, worklet = true, failModule = 0 } = {}) {
+function setup({ portrait = false, initialState = 'running', legacyAudio = false, audioSession, worklet = true, failModule = 0, controller = null } = {}) {
   const listeners = {};
   const windowListeners = {};
   const documentListeners = {};
@@ -63,6 +63,8 @@ function setup({ portrait = false, initialState = 'running', legacyAudio = false
     connect(node) { this.connected.push(node); }
   }
   const status = { textContent: '' };
+  const serviceWorkerListeners = {};
+  const reloads = [];
   const document = {
     hidden: false,
     querySelector: selector => selector === '#audio-status' ? status : instrument,
@@ -76,9 +78,17 @@ function setup({ portrait = false, initialState = 'running', legacyAudio = false
       webkitAudioContext: legacyAudio ? AudioContext : undefined,
       AudioWorkletNode: worklet ? AudioWorkletNode : undefined,
       matchMedia: () => ({ matches: portrait }),
+      location: { reload: () => reloads.push(1) },
       addEventListener: (type, handler) => { windowListeners[type] = handler; }
     },
-    navigator: { audioSession },
+    navigator: {
+      audioSession,
+      serviceWorker: {
+        controller,
+        register: () => Promise.resolve(),
+        addEventListener: (type, handler) => { serviceWorkerListeners[type] = handler; }
+      }
+    },
     console: { error: (...args) => errors.push(args), warn: (...args) => errors.push(args) }
   };
   vm.runInNewContext(fs.readFileSync('app.js', 'utf8'), context);
@@ -92,7 +102,7 @@ function setup({ portrait = false, initialState = 'running', legacyAudio = false
     }
     return [...live.values()];
   };
-  return { send, holes, contexts, nodes, modules, messages, sounding, document, documentListeners, windowListeners, listeners, status, instrumentClasses, errors };
+  return { send, holes, contexts, nodes, modules, messages, sounding, document, documentListeners, windowListeners, listeners, status, instrumentClasses, errors, serviceWorkerListeners, reloads };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -104,19 +114,26 @@ function heard(app, frequencies) {
   assert.deepEqual(live.map(f => f.toFixed(3)), [...frequencies].sort((a, b) => a - b).map(f => f.toFixed(3)));
 }
 
-test('touch unlocks the legacy audio context and starts the reed engine', async () => {
-  const audioSession = { type: 'auto' };
-  const app = setup({ initialState: 'suspended', legacyAudio: true, audioSession });
-  app.listeners.touchstart();
-  assert.equal(audioSession.type, 'playback');
+test('the reed engine loads as soon as the page opens, before any touch', async () => {
+  const app = setup({ initialState: 'suspended' });
   assert.equal(app.contexts.length, 1);
-  assert.equal(app.contexts[0].resumes, 1);
   assert.deepEqual(app.modules, ['./reed-processor.js']);
   await settle();
   assert.equal(app.nodes[0].name, 'harmonica');
   assert.deepEqual([...app.nodes[0].options.outputChannelCount], [2]);
   assert.equal(app.nodes[0].connected.length, 1);
+  assert.equal(app.contexts[0].resumes, 0);
+});
+
+test('the first touch only unlocks audio and plays at once', async () => {
+  const audioSession = { type: 'auto' };
+  const app = setup({ initialState: 'suspended', legacyAudio: true, audioSession });
+  await settle();
   app.send('pointerdown', 60, 40);
+  assert.equal(audioSession.type, 'playback');
+  assert.equal(app.contexts.length, 1);
+  assert.equal(app.contexts[0].resumes, 1);
+  assert.equal(app.modules.length, 1);
   await settle();
   heard(app, [A3]);
 });
@@ -162,13 +179,48 @@ test('sliding changes holes and crossing the middle switches blow and draw', asy
   assert.ok(app.holes.every(hole => !hole.active.has('active')));
 });
 
-test('small movements inside a half keep the same reed sounding', async () => {
+test('moving inside a half keeps the same reed and shapes its breath', async () => {
   const app = setup();
-  app.send('pointerdown', 77, 10);
-  app.send('pointermove', 79, 45);
+  app.send('pointerdown', 77, 45);
+  app.send('pointermove', 79, 25);
+  app.send('pointermove', 78, 5);
   await settle();
   heard(app, [Db4]);
-  assert.equal(app.messages.length, 1);
+  assert.equal(app.messages.filter(message => message.type === 'on').length, 1);
+  const macros = app.messages.map(message => message.macro);
+  assert.ok(Math.abs(macros[0] - 0.1) < 1e-9);
+  assert.ok(Math.abs(macros[1] - 0.5) < 1e-9);
+  assert.ok(Math.abs(macros[2] - 0.9) < 1e-9);
+  assert.deepEqual(app.messages.slice(1).map(message => message.type), ['set', 'set']);
+  assert.equal(app.messages[1].key, app.messages[0].key);
+});
+
+test('the breath macro grows from the hole numbers toward the outer edges', async () => {
+  const app = setup();
+  app.send('pointerdown', 60, 48, 1);
+  app.send('pointerdown', 120, 2, 2);
+  app.send('pointerdown', 180, 52, 3);
+  app.send('pointerdown', 240, 98, 4);
+  await settle();
+  const on = app.messages.filter(message => message.type === 'on');
+  assert.deepEqual(on.map(message => message.draw), [false, false, true, true]);
+  assert.ok(on[0].macro < 0.1 && on[1].macro > 0.9);
+  assert.ok(on[2].macro < 0.1 && on[3].macro > 0.9);
+});
+
+test('a new version reloads only once no finger is on the instrument', async () => {
+  const app = setup({ controller: {} });
+  app.send('pointerdown', 60, 40);
+  app.serviceWorkerListeners.controllerchange();
+  assert.equal(app.reloads.length, 0);
+  app.send('pointerup', 60, 40);
+  assert.equal(app.reloads.length, 1);
+});
+
+test('the first install does not reload the page', async () => {
+  const app = setup();
+  app.serviceWorkerListeners.controllerchange();
+  assert.equal(app.reloads.length, 0);
 });
 
 test('two fingers sound two reeds at once', async () => {

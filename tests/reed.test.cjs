@@ -86,7 +86,7 @@ test('every reed self-oscillates in tune, speaks like a tongued attack and stays
     const cents = 1200 * Math.log2(pitch(left, frequency) / frequency);
     assert.ok(Math.abs(cents) < 5, `${midi}: ${cents.toFixed(1)} cents`);
     assert.ok(peak(left, 0, RATE * 0.01) > 0.02 * steady, `${midi}: heard within 10 ms`);
-    assert.ok(peak(left, 0, RATE * 0.004) < 0.5 * steady, `${midi}: the reed takes a few cycles to build up`);
+    assert.ok(peak(left, 0, RATE * 0.003) < 0.5 * steady, `${midi}: the reed takes a few cycles to build up`);
     assert.ok(peak(left, 0, RATE * 0.04) > 0.75 * steady, `${midi}: full tone within 40 ms`);
   }
 });
@@ -172,4 +172,67 @@ test('stop releases every reed', () => {
   reed.send({ type: 'stop' });
   reed.render(1.5);
   assert.equal(reed.processor.reeds.size, 0);
+});
+
+const rms = (signal, from = 0, to = signal.length) => {
+  let sum = 0;
+  for (let i = from; i < to; i++) sum += signal[i] * signal[i];
+  return Math.sqrt(sum / (to - from));
+};
+
+function brightness(signal, frequency) {
+  let upper = 0;
+  for (let n = 3; n <= 8; n++) upper += harmonic(signal, frequency * n) ** 2;
+  return Math.sqrt(upper) / harmonic(signal, frequency);
+}
+
+test('the finger position shapes the breath: towards the edge is louder and brighter, still in tune', () => {
+  for (const midi of [57, 69, 86]) {
+    const frequency = hz(midi);
+    const sound = macro => {
+      const reed = engine();
+      reed.send({ type: 'on', key: 'a', frequency, pan: 0, macro });
+      return reed.render(0.5).left.slice(RATE * 0.25);
+    };
+    const soft = sound(0);
+    const hard = sound(1);
+    assert.ok(rms(hard) > 1.3 * rms(soft), `${midi}: louder ${rms(hard) / rms(soft)}`);
+    assert.ok(brightness(hard, frequency) > 1.1 * brightness(soft, frequency), `${midi}: brighter`);
+    for (const signal of [soft, hard]) {
+      const cents = 1200 * Math.log2(pitch(signal, frequency) / frequency);
+      assert.ok(Math.abs(cents) < 8, `${midi}: ${cents.toFixed(1)} cents`);
+    }
+  }
+});
+
+test('moving the finger reshapes the same breath without restarting the reed', () => {
+  const reed = engine();
+  reed.send({ type: 'on', key: 'a', frequency: hz(69), pan: 0, macro: 0 });
+  const before = reed.render(0.4).left;
+  reed.send({ type: 'set', key: 'a', macro: 1 });
+  const after = reed.render(0.4).left;
+  assert.equal(reed.processor.reeds.size, 1);
+  assert.ok(rms(after, RATE * 0.2) > 1.3 * rms(before, RATE * 0.2));
+  assert.ok(peak(after, 0, RATE * 0.01) > 0.5 * peak(before, RATE * 0.3), 'no gap while reshaping');
+  reed.send({ type: 'set', key: 'missing', macro: 0.5 });
+  reed.send({ type: 'set', key: 'a', macro: Number.NaN });
+  assert.ok(reed.render(0.1).left.every(Number.isFinite));
+});
+
+test('every breath sounds a little different', () => {
+  const reed = engine();
+  const breaths = [];
+  for (let i = 0; i < 4; i++) {
+    reed.send({ type: 'on', key: 'a', frequency: hz(69), pan: 0, macro: 0.5 });
+    breaths.push(reed.render(0.4).left.slice(RATE * 0.2));
+    reed.send({ type: 'off', key: 'a' });
+    reed.render(0.2);
+  }
+  const levels = breaths.map(signal => rms(signal));
+  const spread = (Math.max(...levels) - Math.min(...levels)) / Math.min(...levels);
+  assert.ok(spread > 0.01 && spread < 0.5, `level spread ${spread}`);
+  for (const signal of breaths) {
+    const cents = 1200 * Math.log2(pitch(signal, hz(69)) / hz(69));
+    assert.ok(Math.abs(cents) < 8, `${cents.toFixed(1)} cents`);
+  }
 });
