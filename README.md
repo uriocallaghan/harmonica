@@ -7,14 +7,16 @@ sideways to change holes, or across the middle to switch between blow and
 draw. Several fingers can play at once. Lift your finger to stop.
 Where the finger rests within its half shapes the breath, like a macro: near
 the hole numbers it is a soft, airy, slower-speaking breath; towards the top or
-bottom edge it is a strong, bright, tongued one. Moving the finger up or down
+bottom edge it is a strong, bright, tongued one that also leaks into the
+holes beside the lips, so the neighbouring notes join in as a soft chord, as
+they do on a real harmonica. Moving the finger up or down
 while holding a note reshapes the same breath without restarting it, and no
 two breaths are quite alike.
 The instrument also rotates its playing surface on a portrait-oriented phone.
 There are no recordings: every note is synthesised in real time by a
 physical model of the harmonica's free reeds, so nothing has to load before
-the first note. A short stereo room and subtle hole-dependent panning add space
-without replacing the direct sound. Stereo is most noticeable with headphones
+the first note. A small, warm stereo room, whose tail loses its treble as it dies away, and
+hole-dependent panning add space without replacing the direct sound. Stereo is most noticeable with headphones
 or external speakers.
 
 ## Sound engine
@@ -29,9 +31,22 @@ and Baumann and of Cottingham's measurements:
   turbulence from the lips.
 - **Breath macro.** The finger position (0 at the numbers, 1 at the edge) sets
   the breath pressure (0.75× to 1.4× normal), how fast the attack speaks
-  (18 ms to 4 ms), a puff at the start, how much air noise is heard and how
-  bright the cover plates and hands leave the sound. The pitch shift that
-  pressure brings is compensated so every position stays in tune.
+  (18 ms to 4 ms), a puff at the start, how much air noise is heard, how
+  bright the cover plates and hands leave the sound and how much of the
+  neighbouring holes joins in. The pitch drift that pressure brings, measured
+  from the reed's threshold to a hard blow, is compensated so every position
+  stays in tune.
+- **Holes beside the lips.** The lips never seal a single hole perfectly:
+  each neighbouring hole gets a share of the breath, different on each side
+  and on every breath. A reed only starts above a threshold pressure, so a
+  soft breath leaves the neighbours silent (a clean single note) while a
+  strong one makes them speak, a little after the main note and softer, as
+  the chord a real harmonica gives. A hole another finger is playing is left
+  to it.
+- **The partner reed.** Every hole has a blow reed and a draw reed on the
+  same air. The one that does not speak is pushed away from its slot by the
+  same chamber pressure and swings with it, which colours the tone, as
+  Bahnson and colleagues saw with a stroboscope.
 - **Every breath differs.** Each note draws its own small variations of
   pressure, brightness, attack, puff, mouth size and breath wander, so
   repeated notes never sound copied.
@@ -49,7 +64,8 @@ and Baumann and of Cottingham's measurements:
   of steps per cycle.
 - **Radiation.** The sound is the time derivative of the air pushed out by the
   slot flow and the swinging reed, plus the turbulent noise of the jet, which
-  pulses with every cycle. The cover plates and hands soften the top end.
+  pulses with every cycle. The comb, the cover plates and the cupped hands
+  soak up part of the reed's buzz around 4 kHz and soften the very top.
 
 The constants were fitted against recordings of a real harmonica: harmonic
 profile, breath noise between the harmonics, waveform asymmetry, attack time,
@@ -58,7 +74,8 @@ ranges measured there.
 `tests/reed.test.cjs` runs the engine offline and checks that every reed
 oscillates in tune, speaks like a tongued attack, is rich in harmonics with
 breath noise between them, keeps a living pitch, follows the breath macro in
-tune, varies from breath to breath and stays stable.
+tune, varies from breath to breath, brings in the neighbouring holes only on a
+strong breath, stays in tune with its partner reed and stays stable.
 
 The ten holes use standard Richter tuning:
 

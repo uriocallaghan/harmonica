@@ -208,6 +208,31 @@ test('the breath macro grows from the hole numbers toward the outer edges', asyn
   assert.ok(on[2].macro < 0.1 && on[3].macro > 0.9);
 });
 
+test('each breath also reaches the partner reed and the holes beside the lips', async () => {
+  const app = setup();
+  const hz = midi => 440 * 2 ** ((midi - 69) / 12);
+  const close = (a, b) => Math.abs(a - b) < 0.01;
+  app.send('pointerdown', 150, 20, 1);
+  await settle();
+  let on = app.messages.filter(message => message.type === 'on');
+  // Hole 4 blow is A4; its draw reed is B4; the holes beside it blow E4 and C#5.
+  assert.ok(close(on[0].frequency, hz(69)) && close(on[0].opposite, hz(71)));
+  assert.deepEqual(Array.from(on[0].neighbours, reed => Math.round(reed.frequency)), [Math.round(hz(64)), Math.round(hz(73))]);
+  assert.ok(on[0].neighbours.every(reed => reed.opposite > 0 && Number.isFinite(reed.pan)));
+  assert.ok(on[0].neighbours[0].pan < on[0].pan && on[0].neighbours[1].pan > on[0].pan);
+  // A second finger on the next hole leaves the first finger's hole to it.
+  app.send('pointerdown', 180, 20, 2);
+  await settle();
+  on = app.messages.filter(message => message.type === 'on');
+  assert.deepEqual(Array.from(on[1].neighbours, reed => Math.round(reed.frequency)), [Math.round(hz(76))]);
+  // The end holes have one neighbour; drawing leaks into draw reeds.
+  app.send('pointerdown', 60, 80, 3);
+  await settle();
+  on = app.messages.filter(message => message.type === 'on');
+  assert.ok(close(on[2].frequency, hz(59)) && close(on[2].opposite, hz(57)));
+  assert.deepEqual(Array.from(on[2].neighbours, reed => Math.round(reed.frequency)), [Math.round(hz(64))]);
+});
+
 test('a new version reloads only once no finger is on the instrument', async () => {
   const app = setup({ controller: {} });
   app.send('pointerdown', 60, 40);

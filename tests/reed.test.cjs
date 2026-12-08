@@ -236,3 +236,59 @@ test('every breath sounds a little different', () => {
     assert.ok(Math.abs(cents) < 8, `${cents.toFixed(1)} cents`);
   }
 });
+
+const BLOW = [57, 61, 64, 69, 73, 76, 81, 85, 88, 93];
+const DRAW = [59, 64, 68, 71, 74, 78, 80, 83, 86, 90];
+const reedOf = (hole, notes = BLOW, other = DRAW) => ({ frequency: hz(notes[hole]), opposite: hz(other[hole]), pan: (hole / 9 - 0.5) * 0.5 });
+
+test('a strong breath leaks into the holes beside the lips; a soft one stays a single note', () => {
+  const reed = engine();
+  const chord = macro => {
+    let sounding = 0;
+    for (let breath = 0; breath < 6; breath++) {
+      reed.send({ type: 'on', key: 'a', ...reedOf(3), macro, neighbours: [reedOf(2), reedOf(4)] });
+      const left = reed.render(0.5).left.slice(RATE * 0.3);
+      reed.send({ type: 'off', key: 'a' });
+      reed.render(0.1);
+      const main = harmonic(left, hz(69));
+      for (const midi of [64, 73]) if (harmonic(left, hz(midi)) > main * 0.03) sounding++;
+      const cents = 1200 * Math.log2(pitch(left, hz(69)) / hz(69));
+      assert.ok(Math.abs(cents) < 10, `${cents.toFixed(1)} cents`);
+      assert.ok(left.every(Number.isFinite));
+    }
+    return sounding / 12;
+  };
+  const soft = chord(0);
+  const strong = chord(1);
+  assert.ok(soft < 0.35, `soft breath brings in ${soft} of the neighbours`);
+  assert.ok(strong > 0.8, `strong breath brings in ${strong} of the neighbours`);
+  assert.equal(reed.render(1).left.length, RATE);
+  assert.equal(reed.processor.reeds.size, 0, 'the whole voice is freed');
+});
+
+test('the partner reed of the hole colours the tone without detuning it', () => {
+  for (const hole of [0, 3, 8]) {
+    const plain = engine();
+    plain.send({ type: 'on', key: 'a', frequency: hz(BLOW[hole]), pan: 0, macro: 0.5 });
+    const alone = plain.render(0.5).left.slice(RATE * 0.25);
+    const both = engine();
+    both.send({ type: 'on', key: 'a', ...reedOf(hole), macro: 0.5 });
+    const paired = both.render(0.5).left.slice(RATE * 0.25);
+    const cents = 1200 * Math.log2(pitch(paired, hz(BLOW[hole])) / hz(BLOW[hole]));
+    assert.ok(Math.abs(cents) < 8, `${hole + 1}: ${cents.toFixed(1)} cents`);
+    assert.ok(Math.abs(20 * Math.log10(rms(paired) / rms(alone))) < 3, `${hole + 1}: level`);
+    assert.ok(paired.some((value, i) => Math.abs(value - alone[i]) > 1e-3), `${hole + 1}: it moves`);
+  }
+});
+
+test('the reed stays in tune from a breath just over its threshold to a hard blow', () => {
+  for (const midi of [57, 69, 81, 93]) {
+    for (const [macro, leak] of [[0, 0.7], [0, 1], [0.5, 1], [1, 1]]) {
+      const reed = engine();
+      reed.send({ type: 'on', key: 'a', frequency: hz(midi), pan: 0, macro, leak });
+      const left = reed.render(0.6).left.slice(RATE * 0.3);
+      const cents = 1200 * Math.log2(pitch(left, hz(midi)) / hz(midi));
+      assert.ok(Math.abs(cents) < 12, `${midi} macro ${macro} leak ${leak}: ${cents.toFixed(1)} cents`);
+    }
+  }
+});

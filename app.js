@@ -67,14 +67,20 @@ function createAudio() {
   output.connect(compressor);
   const convolver = audio.createConvolver();
   convolver.normalize = false;
-  const room = audio.createBuffer(2, Math.floor(audio.sampleRate * 0.65), audio.sampleRate);
+  // A small, warm room: two early reflections, then a tail that loses its
+  // treble as it dies away, as the air and the walls soak it up.
+  const room = audio.createBuffer(2, Math.floor(audio.sampleRate * 1.2), audio.sampleRate);
   for (let channel = 0; channel < 2; channel++) {
     const data = room.getChannelData(channel);
     let noise = channel + 1;
+    let smooth = 0;
     for (let i = 0; i < data.length; i++) {
       noise = (noise * 16807) % 2147483647;
       const time = i / audio.sampleRate;
-      data[i] = (noise / 2147483647 * 2 - 1) * 0.006 * Math.exp(-time * 7);
+      const cutoff = 9000 * Math.exp(-time * 1.6);
+      const pole = Math.exp(-2 * Math.PI * Math.min(cutoff, audio.sampleRate * 0.45) / audio.sampleRate);
+      smooth = (1 - pole) * (noise / 2147483647 * 2 - 1) + pole * smooth;
+      data[i] = smooth * Math.sqrt((1 + pole) / (1 - pole)) * 0.009 * Math.exp(-time * 5.5);
     }
     data[Math.floor(audio.sampleRate * (channel ? 0.023 : 0.014))] += 0.38;
     data[Math.floor(audio.sampleRate * (channel ? 0.037 : 0.031))] += 0.2;
@@ -177,6 +183,25 @@ function frequency(note) {
   return 440 * Math.pow(2, (midi[note] - 69) / 12);
 }
 
+// A reed and its partner in the same hole, which the breath also stirs.
+function reed(hole, direction) {
+  const [notes, other] = direction === 'blow' ? [blow, draw] : [draw, blow];
+  return { frequency: frequency(notes[hole]), opposite: frequency(other[hole]), pan: (hole / 9 - 0.5) * 0.5 };
+}
+
+// The holes beside the lips, which the breath leaks into, unless another
+// finger is already playing them.
+function neighbours(pointer) {
+  const result = [];
+  for (const hole of [pointer.hole - 1, pointer.hole + 1]) {
+    if (hole < 0 || hole >= holes.length) continue;
+    const taken = [...pointers.values()].some(other =>
+      other !== pointer && other.hole === hole && other.direction === pointer.direction);
+    if (!taken) result.push(reed(hole, pointer.direction));
+  }
+  return result;
+}
+
 function play(pointer) {
   const note = (pointer.direction === 'blow' ? blow : draw)[pointer.hole];
   if (pointer.note === note) return;
@@ -184,8 +209,9 @@ function play(pointer) {
   pointer.note = note;
   pointer.key = `${pointer.id}:${++pointer.count}`;
   send({
-    type: 'on', key: pointer.key, frequency: frequency(note), pan: (pointer.hole / 9 - 0.5) * 0.5,
-    macro: pointer.depth, draw: pointer.direction === 'draw'
+    type: 'on', key: pointer.key, ...reed(pointer.hole, pointer.direction),
+    macro: pointer.depth, draw: pointer.direction === 'draw',
+    neighbours: neighbours(pointer)
   });
 }
 

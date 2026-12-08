@@ -58,8 +58,11 @@ const TUNING = 1.0191;         // reed tuning that makes the coupled system soun
 const PRESSURE = 1480;         // Pa, ordinary playing pressure
 const SOFT = 0.75;             // breath strength at macro 0, relative to PRESSURE
 const HARD = 1.4;              // breath strength at macro 1
-const SAG = 5;                 // cents a very soft breath sags below that trend; cancelled too
-const DRIFT = 22;              // cents the bare model rises per e-fold of breath; cancelled
+// How far the bare model drifts from its pitch (cents) as the breath goes from
+// the threshold where the reed starts (about 0.44 of PRESSURE) to a hard blow,
+// measured over all reeds. The reed is retuned against it.
+const DRIFT_BREATH = [0.44, 0.46, 0.48, 0.5, 0.53, 0.56, 0.6, 0.65, 0.7, 0.75, 0.82, 0.9, 1, 1.1, 1.2, 1.3, 1.4];
+const DRIFT_CENTS = [42.8, 30.3, 16.8, 8.8, -4.9, -9.9, -13.4, -13.4, -11.1, -8.9, -5.3, -1.7, 1.6, 4.1, 6.2, 7.2, 8];
 const ONSET_SOFT = 0.018;      // s, breath build-up of a soft, airy attack
 const ONSET_HARD = 0.004;      // s, breath build-up of a tongued attack
 const RELEASE = 0.015;         // s
@@ -76,14 +79,21 @@ const TRACT_AREA = 1.5e-3;     // m^2, open throat
 const GLOTTIS = 0.2;           // reflection at the glottis
 const TRACT_LOSS = 3000;       // Hz, wall losses in the tract
 const VARIATION = 0.06;        // how much one breath differs from the next
+const LEAK = 0.45;             // breath that reaches the holes beside the lips
+const LEAK_SPREAD = 0.2;       // how much that changes from breath to breath and side to side
+const NEIGHBOUR_LEVEL = 0.7;   // the lips and cheeks shade a neighbouring hole a little
 
 // Radiation
 const JET_NOISE = 0.5;         // turbulent jet noise relative to the reed sound
 const AIRY = 1.8;              // extra jet noise of a soft breath
 const JET_LOW = 1200;          // Hz
 const JET_HIGH = 9000;         // Hz
-const COVER_SOFT = 5000;       // Hz, cover plates and cupped hands, soft breath
-const COVER_HARD = 11000;      // Hz, strong breath
+const COVER_SOFT = 7000;       // Hz, cover plates and cupped hands, soft breath
+const COVER_HARD = 14000;      // Hz, strong breath
+const BODY = 4300;             // Hz, where the comb, cover plates and hands soak up
+const BODY_Q = 0.6;            //   the reed's buzz
+const BODY_GAIN = -8;          // dB
+const COUPLING = 1;            // how much air the silent reed of the hole moves
 const LEVEL = 0.18;
 
 // Slot opening against tip displacement, integrated along the bent reed.
@@ -123,11 +133,22 @@ function clamp(value) {
   return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0.5;
 }
 
+function drift(breath) {
+  const last = DRIFT_BREATH.length - 1;
+  if (breath <= DRIFT_BREATH[0]) return DRIFT_CENTS[0];
+  if (breath >= DRIFT_BREATH[last]) return DRIFT_CENTS[last];
+  let i = 0;
+  while (DRIFT_BREATH[i + 1] < breath) i++;
+  const t = (breath - DRIFT_BREATH[i]) / (DRIFT_BREATH[i + 1] - DRIFT_BREATH[i]);
+  return DRIFT_CENTS[i] + t * (DRIFT_CENTS[i + 1] - DRIFT_CENTS[i]);
+}
+
 class Filter {
-  constructor(type, frequency, q, rate) {
+  constructor(type, frequency, q, rate, gain = 0) {
     this.type = type;
     this.q = q;
     this.rate = rate;
+    this.gain = Math.pow(10, gain / 40);
     this.x1 = this.x2 = this.y1 = this.y2 = 0;
     this.tune(frequency);
   }
@@ -136,15 +157,25 @@ class Filter {
     const w = 2 * Math.PI * Math.min(frequency, this.rate * 0.45) / this.rate;
     const cos = Math.cos(w);
     const alpha = Math.sin(w) / (2 * this.q);
+    if (this.type === 'peak') {
+      const a0 = 1 + alpha / this.gain;
+      this.b0 = (1 + alpha * this.gain) / a0;
+      this.b1 = -2 * cos / a0;
+      this.b2 = (1 - alpha * this.gain) / a0;
+      this.a1 = -2 * cos / a0;
+      this.a2 = (1 - alpha / this.gain) / a0;
+      return;
+    }
     const a0 = 1 + alpha;
     this.b0 = (this.type === 'low' ? 1 - cos : 1 + cos) / 2 / a0;
     this.b1 = (this.type === 'low' ? 1 - cos : -1 - cos) / a0;
+    this.b2 = this.b0;
     this.a1 = -2 * cos / a0;
     this.a2 = (1 - alpha) / a0;
   }
 
   run(x) {
-    const y = this.b0 * (x + this.x2) + this.b1 * this.x1 - this.a1 * this.y1 - this.a2 * this.y2;
+    const y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
     this.x2 = this.x1; this.x1 = x; this.y2 = this.y1; this.y1 = y;
     return y;
   }
@@ -163,13 +194,13 @@ class Reed {
     this.stiffness = RHO * C * C * ratio / CHAMBER;
     this.inertance = RHO * SLOT_LENGTH / ratio;
     this.reedArea = REED_AREA / ratio;
-    this.level = LEVEL / ratio;    // radiation grows with pitch; keep reeds equally loud
+    this.level = LEVEL / ratio * (options.level > 0 ? options.level : 1); // radiation grows with pitch
     this.left = Math.cos((pan + 1) * Math.PI / 4);
     this.right = Math.sin((pan + 1) * Math.PI / 4);
 
     // This breath: a little different every time.
     const macro = clamp(options.macro);
-    this.strength = options.pressure || PRESSURE;
+    this.strength = PRESSURE * (options.leak > 0 ? Math.min(options.leak, 1) : 1);
     this.character = 1 + VARIATION * this.gaussian();
     this.brightness = 1 + 1.5 * VARIATION * this.gaussian();
     this.breath = 0;
@@ -203,13 +234,26 @@ class Reed {
     this.impedance = RHO * C / TRACT_AREA;
     this.meanFlow = 0;
     this.meanRate = 1 - Math.exp(-2 * Math.PI * 20 / (rate * this.steps));
-    this.supply = 2 * LIPS * LIPS / RHO;
+    const lips = LIPS * (options.cover > 0 ? Math.min(options.cover, 1) : 1);
+    this.supply = 2 * lips * lips / RHO;
+
+    // The other reed of the same hole, on the other plate. The chamber pressure
+    // pushes it away from its slot, so it does not speak, but it swings: at the
+    // speaking reed's pulses and, faintly, at its own pitch.
+    const other = options.opposite > 0 ? options.opposite / REF : 0;
+    this.otherArea = other ? COUPLING * REED_AREA / other : 0;
+    this.otherOmega2 = other ? (2 * Math.PI * options.opposite) ** 2 : 0;
+    this.otherDamping = other ? 2 * Math.PI * options.opposite / Q : 0;
+    this.otherInverseMass = other * other / MASS;
+    this.y = 0;
+    this.u = 0;
 
     this.jetFlow = REST_OPENING * Math.sqrt(2 * PRESSURE / RHO);
     this.jetScale = JET_NOISE * this.jetFlow * 2 * Math.PI * frequency;
     this.jetLow = new Filter('high', JET_LOW, 0.7, rate);
     this.jetHigh = new Filter('low', JET_HIGH, 0.7, rate);
     this.cover = new Filter('low', COVER_HARD, 0.6, rate);
+    this.body = new Filter('peak', BODY, BODY_Q, rate, BODY_GAIN);
     this.dc = new Filter('high', 60, 0.7, rate);
     this.coverFrequency = 0;
     this.counter = 0;
@@ -246,8 +290,7 @@ class Reed {
     this.airyTarget = lerp(AIRY, 1, macro);
     // A real reed hardly changes pitch with breath strength; the bare model
     // rises a little, so the reed is retuned against the breath it gets.
-    const cents = -DRIFT * Math.log(this.target / PRESSURE) + SAG * Math.pow(1 - macro, 3);
-    const omega = this.omega * Math.pow(2, cents / 1200);
+    const omega = this.omega * Math.pow(2, -drift(this.target / PRESSURE) / 1200);
     this.omega2 = omega * omega;
   }
 
@@ -277,7 +320,8 @@ class Reed {
     this.lips += this.lipsRate * (1.7 * noise - this.lips);
     const lungs = this.breath * (1 + this.puffLevel + WANDER * (this.slow + this.slower) + SWELL * this.swell + TURBULENCE * this.lips);
 
-    let x = this.x, v = this.v, p = this.p, flow = this.flow;
+    let x = this.x, v = this.v, p = this.p, flow = this.flow, y = this.y, u = this.u;
+    const otherInverseMass = this.otherInverseMass, otherOmega2 = this.otherOmega2, otherDamping = this.otherDamping;
     const dt = this.dt;
     const step = dt * this.stiffness;
     const inertance = this.inertance / dt;
@@ -311,7 +355,11 @@ class Reed {
       // Reed.
       v += dt * (p * inverseMass - omega2 * x - damping * v);
       x += dt * v;
+      u += dt * (p * otherInverseMass - otherOmega2 * y - otherDamping * u);
+      y += dt * u;
     }
+    this.y = y;
+    this.u = u;
     this.x = x;
     this.v = v;
     this.p = p;
@@ -320,12 +368,12 @@ class Reed {
     this.tractLoss = lossy;
     this.meanFlow = mean;
 
-    const volume = flow + this.reedArea * v;
+    const volume = flow + this.reedArea * v + this.otherArea * u;
     let sound = (volume - this.volume) * this.rate;
     this.volume = volume;
     const jet = flow / this.jetFlow * Math.sqrt(Math.abs(p) / PRESSURE);
     sound += this.airiness * this.jetScale * this.jetHigh.run(this.jetLow.run(noise * jet));
-    const out = this.dc.run(this.cover.run(sound)) * this.level;
+    const out = this.dc.run(this.cover.run(this.body.run(sound))) * this.level;
 
     // Once the breath is gone and nothing audible is left, the voice can go.
     if (!this.playing) {
@@ -340,28 +388,77 @@ class Reed {
   }
 }
 
+// One finger: the hole under the lips, plus the holes beside it that the
+// breath leaks into. A neighbour only sounds once its share of the breath
+// passes the reed's threshold, so a soft breath gives a clean single note and
+// a strong one brings in the chord, a little later and a little differently
+// every time.
+class Voice {
+  constructor(data, rate, random) {
+    const seed = () => (random() * 4294967296) >>> 0 || 1;
+    this.reeds = [new Reed(data.frequency, data.pan || 0, data, rate, seed())];
+    for (const neighbour of Array.isArray(data.neighbours) ? data.neighbours : []) {
+      if (!(neighbour?.frequency > 0)) continue;
+      const leak = LEAK * (1 + LEAK_SPREAD * (random() + random() + random()) / 1.5);
+      this.reeds.push(new Reed(neighbour.frequency, neighbour.pan || 0, {
+        macro: data.macro, leak, opposite: neighbour.opposite, level: NEIGHBOUR_LEVEL
+      }, rate, seed()));
+    }
+  }
+
+  shape(macro) {
+    for (const reed of this.reeds) reed.shape(macro);
+  }
+
+  release() {
+    for (const reed of this.reeds) reed.release();
+  }
+
+  render(left, right) {
+    for (const reed of this.reeds) {
+      if (reed.finished) continue;
+      const l = reed.left;
+      const r = reed.right;
+      for (let i = 0; i < left.length; i++) {
+        const sample = reed.step();
+        left[i] += sample * l;
+        if (right !== left) right[i] += sample * r;
+      }
+    }
+  }
+
+  get finished() {
+    return this.reeds.every(reed => reed.finished);
+  }
+}
+
 class HarmonicaProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.reeds = new Map();
-    this.count = 0;
+    this.seed = 0x9e3779b9;
+    const random = () => {
+      this.seed ^= this.seed << 13;
+      this.seed ^= this.seed >>> 17;
+      this.seed ^= this.seed << 5;
+      return (this.seed >>> 0) / 2147483648 - 1;
+    };
     this.port.onmessage = ({ data }) => {
       if (data.type === 'on') {
         this.reeds.get(data.key)?.release();
         this.reeds.delete(data.key);
-        const seed = 0x9e3779b9 ^ Math.imul(++this.count, 2654435761);
-        this.reeds.set(data.key, new Reed(data.frequency, data.pan || 0, data, sampleRate, seed));
+        this.reeds.set(data.key, new Voice(data, sampleRate, random));
       } else if (data.type === 'set') {
         this.reeds.get(data.key)?.shape(data.macro);
       } else if (data.type === 'off') {
-        const reed = this.reeds.get(data.key);
-        if (reed) {
-          reed.release();
+        const voice = this.reeds.get(data.key);
+        if (voice) {
+          voice.release();
           this.reeds.delete(data.key);
-          this.reeds.set(`${data.key}~${currentFrame}`, reed);
+          this.reeds.set(`${data.key}~${currentFrame}`, voice);
         }
       } else if (data.type === 'stop') {
-        for (const reed of this.reeds.values()) reed.release();
+        for (const voice of this.reeds.values()) voice.release();
       }
     };
   }
@@ -370,13 +467,9 @@ class HarmonicaProcessor extends AudioWorkletProcessor {
     const [left, right = left] = outputs[0];
     left.fill(0);
     if (right !== left) right.fill(0);
-    for (const [key, reed] of this.reeds) {
-      for (let i = 0; i < left.length; i++) {
-        const sample = reed.step();
-        left[i] += sample * reed.left;
-        if (right !== left) right[i] += sample * reed.right;
-      }
-      if (reed.finished) this.reeds.delete(key);
+    for (const [key, voice] of this.reeds) {
+      voice.render(left, right);
+      if (voice.finished) this.reeds.delete(key);
     }
     return true;
   }
